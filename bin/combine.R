@@ -21,12 +21,12 @@ for (f in fams) {
                          enr_adwgs = element_enriched %in% TRUE, mutated_donors)]
   o <- read_fam(a[2], ".ofml.tsv.gz", f)
   if (!is.null(o)) x <- merge(x, o[, .(id = GENE_ID, p_ofml = P_VALUE, ofml_muts = MUTS, ofml_samples = SAMPLES,
-                                         ofml_z = SCORE_Z)], by = "id", all.x = TRUE)
-  else x[, `:=`(p_ofml = NA_real_, ofml_muts = NA_integer_, ofml_samples = NA_integer_, ofml_z = NA_real_)]
+                                         ofml_p_neg = P_VALUE_NEG)], by = "id", all.x = TRUE)
+  else x[, `:=`(p_ofml = NA_real_, ofml_muts = NA_integer_, ofml_samples = NA_integer_, ofml_p_neg = NA_real_)]
   d <- read_fam(a[3], ".results.txt", f)
   if (!is.null(d)) x <- merge(x, d[, .(id = ELT, p_dig = PVAL_MUT_BURDEN, dig_obs_samples = OBS_SAMPLES,
                                          dig_obs = OBS_SNV + fifelse(is.na(OBS_INDEL), 0L, OBS_INDEL),
-                                         dig_exp = EXP_SNV + fifelse(is.na(EXP_INDEL), 0, EXP_INDEL), dig_flag = FLAG)],
+                                         dig_exp = EXP_SNV + fifelse(is.na(EXP_INDEL), 0, EXP_INDEL), dig_flag = as.character(FLAG) %in% c('True','TRUE'))],
                               by = "id", all.x = TRUE)
   else x[, `:=`(p_dig = NA_real_, dig_obs_samples = NA_integer_, dig_obs = NA_real_, dig_exp = NA_real_, dig_flag = NA)]
   x[, `:=`(tested_ofml = !is.na(p_ofml), tested_dig = !is.na(p_dig))]
@@ -35,7 +35,7 @@ for (f in fams) {
     set(x, j = paste0("q_", m), value = p.adjust(p, "BH"))
   }
   x[, `:=`(sig_adwgs = q_adwgs < q_cut & enr_adwgs,
-           sig_ofml = q_ofml < q_cut & !is.na(ofml_z) & ofml_z > 0,
+           sig_ofml = q_ofml < q_cut & !is.na(ofml_p_neg) & p_ofml < ofml_p_neg,
            sig_dig = q_dig < q_cut & !is.na(dig_obs) & dig_obs > dig_exp)]
   x[, n_methods_sig := sig_adwgs + sig_ofml + sig_dig]
   x <- merge(x, info[, .(id = element_id, gene_id, symbol, n_segments, bp, lowmap_frac, chr)], by = "id", all.x = TRUE)
