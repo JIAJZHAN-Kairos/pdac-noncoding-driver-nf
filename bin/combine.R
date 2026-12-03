@@ -24,6 +24,11 @@ for (f in fams) {
                                          ofml_p_neg = P_VALUE_NEG)], by = "id", all.x = TRUE)
   else x[, `:=`(p_ofml = NA_real_, ofml_muts = NA_integer_, ofml_samples = NA_integer_, ofml_p_neg = NA_real_)]
   d <- read_fam(a[3], ".results.txt", f)
+  if (!is.null(d)) {   # Dig omits indel columns when a family has no indels
+    if (!"OBS_INDEL" %in% names(d)) d[, OBS_INDEL := 0L]
+    if (!"EXP_INDEL" %in% names(d)) d[, EXP_INDEL := 0]
+    if (!"PVAL_MUT_BURDEN" %in% names(d)) d[, PVAL_MUT_BURDEN := PVAL_SNV_BURDEN]
+  }
   if (!is.null(d)) x <- merge(x, d[, .(id = ELT, p_dig = PVAL_MUT_BURDEN, dig_obs_samples = OBS_SAMPLES,
                                          dig_obs = OBS_SNV + fifelse(is.na(OBS_INDEL), 0L, OBS_INDEL),
                                          dig_exp = EXP_SNV + fifelse(is.na(EXP_INDEL), 0, EXP_INDEL), dig_flag = as.character(FLAG) %in% c('True','TRUE'))],
