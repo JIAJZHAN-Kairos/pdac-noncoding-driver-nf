@@ -251,14 +251,16 @@ process DIG_ELEMENTS {
     tuple path(map), path(eltdata), path(fasta), path(fai)
     output:
     path "${family}.results.txt", emit: res
+    path "${family}.dig_filter.tsv"
     script:
     def scale = params.dig_scale_type ? "--scale-type ${params.dig_scale_type}" : ''
     """
     cp -L ${map} model.h5
     cp -L ${eltdata} elt.h5
-    DigPreprocess.py preprocess_element_model elt.h5 model.h5 ${fasta} ${family} --f-bed ${bed12} --n-procs ${task.cpus}
+    dig_filter_bed12.py ${bed12} elt.h5 10000 dig_input.bed12 ${family}.dig_filter.tsv
+    DigPreprocess.py preprocess_element_model elt.h5 model.h5 ${fasta} ${family} --f-bed dig_input.bed12 --n-procs ${task.cpus}
     DigPretrain.py elementModel model.h5 elt.h5 ${family} --n-procs ${task.cpus}
-    DigDriver.py elementDriver ${annot} model.h5 ${family} --f-bed ${bed12} --outdir . --outpfx ${family} \\
+    DigDriver.py elementDriver ${annot} model.h5 ${family} --f-bed dig_input.bed12 --outdir . --outpfx ${family} \\
         --max-muts-per-elt-per-sample 3 ${scale}
     """
 }
