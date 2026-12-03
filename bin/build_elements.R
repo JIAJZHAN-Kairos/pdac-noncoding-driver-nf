@@ -163,7 +163,7 @@ info <- seg[, .(n_segments = .N, bp = sum(end - start0), lowmap_frac = round(sum
 fwrite(seg[, .(chr, start0, end, element_id, family, strand)], file.path(out, "elements_hg38.bed"),
        sep = "\t", col.names = FALSE)
 fwrite(info, file.path(out, "element_info_hg38.tsv"), sep = "\t")
-summ <- info[, .(n_elements = .N, total_bp = sum(bp), median_bp = median(bp),
+summ <- info[, .(n_elements = .N, total_bp = as.numeric(sum(bp)), median_bp = as.numeric(median(bp)),
                  n_lowmap_gt50pct = sum(lowmap_frac > 0.5)), by = family]
 pcawg_n <- c(cds = 20185, pc_ss = 18729, utr5 = 19188, utr3 = 19369, promcore = 20164, enhancers = 30816,
              lncrna_ncrna = 5580, lncrna_promcore = 5373)   # PCAWG GENCODE v19 element counts (DriverPower Methods)
