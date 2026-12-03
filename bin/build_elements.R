@@ -114,6 +114,38 @@ GENE_ANCH <- reduce(c(CDS, PCSS, U5, U3, PROM))
 lift_family <- function(fam, sub_gr) {
   x <- lg[family == fam]; setdiff_by(G(x$chr38, x$start, x$end, x$name), sub_gr)
 }
+## ---------- PDAC tumour-cell open chromatin (optional) ----------
+# Dhara et al. 2021 Nat Commun (GSE124229 atlas): ATAC-seq of EpCAM-sorted malignant cells from
+# 54 resected PDAC, hg19. Each peak is one element: lifted with the same 95-105% one-chromosome
+# rule, then minus CDS, pc_ss, utr5, utr3, promcore (non-redundant with the gene-anchored families).
+# Nearest protein-coding TSS is recorded for annotation only.
+ocr_f <- file.path(res, "pdac_atac_dhara2021_hg19.bed")
+pdac_ocr <- NULL
+if (file.exists(ocr_f)) {
+  oc <- fread(ocr_f, header = FALSE, col.names = c("chr", "start0", "end"))[chr %in% chroms]
+  oc[, `:=`(pid = .I, w = end - start0, hg19 = sprintf("%s:%d-%d", chr, start0 + 1L, end))]
+  lo2 <- liftOver(GRanges(oc$chr, IRanges(oc$start0 + 1L, oc$end)), ch)
+  lu2 <- unlist(lo2)
+  lt2 <- data.table(pid = rep(seq_along(lo2), lengths(lo2)), chr38 = as.character(seqnames(lu2)),
+                    start = start(lu2), end = end(lu2))
+  s2 <- lt2[, .(nchr = uniqueN(chr38), chr38 = chr38[1], s38 = min(start), e38 = max(end),
+                w38 = sum(end - start + 1L)), by = pid]
+  oc <- merge(oc, s2, by = "pid", all.x = TRUE)
+  oc[, ok := !is.na(nchr) & nchr == 1 & chr38 %in% chroms & w38 / w >= 0.95 & w38 / w <= 1.05]
+  say("PDAC ATAC peaks (hg19): ", nrow(oc), "; lifted to hg38: ", sum(oc$ok))
+  ok <- oc[ok == TRUE]
+  dn <- distanceToNearest(G(ok$chr38, ok$s38, ok$e38), G(tx$chr, tx$tss, tx$tss), ignore.strand = TRUE)
+  ok[queryHits(dn), `:=`(near_gene_id = tx$gene_id[subjectHits(dn)], near_dist = mcols(dn)$distance)]
+  ok[, near_gene := genes$gene_name[match(near_gene_id, genes$gene_id)]]
+  ok[, name := paste("pdac_ocr", hg19, near_gene, near_gene_id, sep = "::")]
+  x <- merge(lt2[pid %in% ok$pid], ok[, .(pid, name)], by = "pid")
+  pdac_ocr <- setdiff_by(G(x$chr38, x$start, x$end, x$name), GENE_ANCH)
+  fwrite(ok[, .(hg19, chr38, start38 = s38, end38 = e38, near_gene, near_gene_id, near_dist,
+                kept_after_gene_anchored = name %in% names(pdac_ocr))],
+         file.path(out, "pdac_ocr_annotation.tsv"), sep = "\t")
+  say("PDAC ATAC elements after removing gene-anchored bases: ", length(pdac_ocr))
+}
+
 fams <- list(
   cds = cds, pc_ss = pc_ss, utr5 = utr5, utr3 = utr3, promcore = promcore,
   enhancers = lift_family("enhancers", CDS),
@@ -123,6 +155,7 @@ fams <- list(
   mirna_pre = lift_family("mirna_pre", CDS),
   mirna_mat = lift_family("mirna_mat", CDS),
   mirna_prom = lift_family("mirna.prom", CDS))
+if (!is.null(pdac_ocr)) fams$pdac_ocr <- pdac_ocr
 
 ## ---------- masks ----------
 gap <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "gap.txt.gz"))), header = FALSE)[V2 %in% chroms]

@@ -65,40 +65,84 @@ process PREP_MUTATIONS {
     """
 }
 
-process FIT_BLOCK {
-    tag "${block_id}"
+process PREP_SV {
     container params.adwgs_container
-    cpus 1; memory '6 GB'; time '8h'
+    cpus 2; memory '16 GB'; time '3h'
+    publishDir "${params.outdir}/sv", mode: 'copy', pattern: '*.tsv*'
+    input:
+    path manifest
+    path esvee_tar
+    path pcawg_tgz
+    path icgc, stageAs: 'icgc/*'
+    path chain19to38
+    output:
+    path 'sv_primary/*.rds', emit: primary
+    path 'sv_all/*.rds', emit: all
+    path 'sv_breakpoints.tsv.gz', emit: bp
+    path '*.tsv'
+    script:
+    """
+    export R_LIBS=/opt/adwgs/Rlib OMP_NUM_THREADS=1
+    prep_sv.R ${manifest} ${esvee_tar} ${pcawg_tgz} icgc ${chain19to38} ${params.sv_collapse_bp}
+    """
+}
+
+// one ActiveDriverWGS block; set = snv (+/-50 kb) | sv_primary | sv_all (breakpoints, +/-500 kb)
+process FIT_BLOCK {
+    tag "${set}:${block_id}"
+    container params.adwgs_container
+    cpus 1; memory '6 GB'; time '12h'
     maxForks params.max_parallel
     errorStrategy { task.exitStatus in [137, 143] || task.attempt < 2 ? 'retry' : 'terminate' }
     maxRetries 2
-    publishDir "${params.outdir}/adwgs/blocks", mode: 'copy'
+    publishDir "${params.outdir}/adwgs_${set}/blocks", mode: 'copy'
     input:
-    tuple val(chr), val(block_id), path(ids), path(muts), path(elements)
+    tuple val(set), val(chr), val(block_id), path(ids), path(muts), path(elements), val(window)
     output:
-    path "${block_id}.tsv", emit: tests
+    tuple val(set), path("${block_id}.tsv"), emit: tests
     path "${block_id}.qc.json"
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-    fit_block.R ${muts} ${elements} ${ids} ${block_id}
+    fit_block.R ${muts} ${elements} ${ids} ${block_id} ${window}
     """
 }
 
 process COLLECT_ADWGS {
+    tag "${set}"
     container params.adwgs_container
     cpus 1; memory '8 GB'; time '1h'
-    publishDir "${params.outdir}/adwgs", mode: 'copy'
+    publishDir "${params.outdir}/adwgs_${set}", mode: 'copy'
     input:
-    path tests, stageAs: 'tests/*'
+    tuple val(set), path(tests, stageAs: 'tests/*')
     path ids, stageAs: 'ids/*'
     path universe
     output:
-    path 'adwgs_all.tsv', emit: all
+    tuple val(set), path("adwgs_${set}.tsv"), emit: all
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
     collect_adwgs.R tests ids ${universe}
+    mv adwgs_all.tsv adwgs_${set}.tsv
+    """
+}
+
+process COMBINE_SV {
+    tag "${set}"
+    container params.adwgs_container
+    cpus 1; memory '8 GB'; time '1h'
+    publishDir params.outdir, mode: 'copy'
+    input:
+    tuple val(set), path(adwgs)
+    path bp
+    path info
+    path bed
+    output:
+    path 'combined_sv_*'
+    script:
+    """
+    export R_LIBS=/opt/adwgs/Rlib
+    combine_sv.R ${adwgs} ${bp} ${info} ${bed} ${set.replace('sv_', '')} ${params.q_cut}
     """
 }
 
@@ -240,6 +284,8 @@ process COMBINE {
 workflow {
     if (!params.maf || !params.outdir || !params.resources || !params.store || !params.adwgs_container) error 'Required: --maf, --outdir, --resources, --store, --adwgs_container'
     if (params.run_ofml && !params.bgdata) error 'Required with run_ofml: --bgdata'
+    def run_sv = params.sv_manifest as boolean
+    if (run_sv && !params.sv_dir) error 'Required with --sv_manifest: --sv_dir'
     def res = params.resource_files.collect { f -> file("${params.resources}/${f}", checkIfExists: true) }
     def chain38to19 = file("${params.resources}/hg38ToHg19.over.chain.gz", checkIfExists: true)
 
@@ -247,12 +293,26 @@ workflow {
     EXPORT_ELEMENTS(BUILD_ELEMENTS.out.bed, chain38to19)
     PREP_MUTATIONS(file(params.maf, checkIfExists: true), chain38to19)
 
-    // ActiveDriverWGS
+    // ActiveDriverWGS: SNV/indel (+/-50 kb) and, optionally, SV breakpoints (+/-500 kb), same blocks
     def ch_ids  = EXPORT_ELEMENTS.out.blocks.flatten().map { f -> tuple(f.baseName.tokenize('__')[0], f.baseName, f) }
-    def ch_muts = PREP_MUTATIONS.out.adwgs.flatten().map { f -> tuple(f.baseName, f) }
     def ch_el   = EXPORT_ELEMENTS.out.adwgs.flatten().map { f -> tuple(f.baseName.replace('elements_', ''), f) }
-    FIT_BLOCK(ch_ids.combine(ch_muts, by: 0).combine(ch_el, by: 0))
-    COLLECT_ADWGS(FIT_BLOCK.out.tests.collect(), EXPORT_ELEMENTS.out.blocks, EXPORT_ELEMENTS.out.universe)
+    def ch_muts = PREP_MUTATIONS.out.adwgs.flatten().map { f -> tuple(f.baseName, 'snv', f, params.snv_window) }
+    if (run_sv) {
+        def sv_dir = params.sv_dir
+        PREP_SV(file(params.sv_manifest, checkIfExists: true), file("${sv_dir}/esvee_vcfs.tar", checkIfExists: true),
+                file("${sv_dir}/final_consensus_sv_bedpe_passonly.icgc.public.tgz", checkIfExists: true),
+                files("${sv_dir}/structural_somatic_mutation.*.tsv.gz"),
+                file("${params.resources}/hg19ToHg38.over.chain.gz", checkIfExists: true))
+        ch_muts = ch_muts
+            .mix(PREP_SV.out.primary.flatten().map { f -> tuple(f.baseName, 'sv_primary', f, params.sv_window) })
+            .mix(PREP_SV.out.all.flatten().map { f -> tuple(f.baseName, 'sv_all', f, params.sv_window) })
+    }
+    def ch_fit = ch_ids.combine(ch_muts, by: 0).combine(ch_el, by: 0)
+        .map { chr, block, ids, set, muts, window, el -> tuple(set, chr, block, ids, muts, el, window) }
+    FIT_BLOCK(ch_fit)
+    COLLECT_ADWGS(FIT_BLOCK.out.tests.groupTuple(), EXPORT_ELEMENTS.out.blocks, EXPORT_ELEMENTS.out.universe)
+    def ch_adwgs_snv = COLLECT_ADWGS.out.all.filter { s, f -> s == 'snv' }.map { s, f -> f }
+    if (run_sv) COMBINE_SV(COLLECT_ADWGS.out.all.filter { s, f -> s != 'snv' }, PREP_SV.out.bp, BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.bed)
 
     // OncodriveFML
     def ch_ofml_out = channel.empty()
@@ -277,6 +337,6 @@ workflow {
         ch_dig_out = DIG_ELEMENTS.out.res
     }
 
-    COMBINE(COLLECT_ADWGS.out.all, ch_ofml_out.collect().ifEmpty([]), ch_dig_out.collect().ifEmpty([]),
+    COMBINE(ch_adwgs_snv, ch_ofml_out.collect().ifEmpty([]), ch_dig_out.collect().ifEmpty([]),
             BUILD_ELEMENTS.out.info)
 }
