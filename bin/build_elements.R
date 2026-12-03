@@ -66,11 +66,13 @@ ssd <- rbind(
 ssd <- ssd[end >= start]
 pc_ss <- setdiff_by(unlist(per_gene(mk(ssd))), CDS); PCSS <- glob(pc_ss)
 
-span <- pc[feature %in% c("CDS", "stop_codon"), .(cmin = min(start), cmax = max(end)), by = transcript_id]
+# GENCODE UTR features include the stop codon, so the coding span for 5'/3' assignment is CDS only
+span <- pc[feature == "CDS", .(cmin = min(start), cmax = max(end)), by = transcript_id]
 utr <- merge(pc[feature == "UTR"], span, by = "transcript_id")
 utr[, side := fifelse((strand == "+" & end < cmin) | (strand == "-" & start > cmax), "5",
                fifelse((strand == "+" & start > cmax) | (strand == "-" & end < cmin), "3", NA_character_))]
 say("UTR segments not classifiable as 5'/3': ", sum(is.na(utr$side)))
+stopifnot(mean(is.na(utr$side)) < 0.001)
 utr5 <- setdiff_by(unlist(per_gene(mk(utr[side == "5"]))), c(CDS, PCSS)); U5 <- glob(utr5)
 utr3 <- setdiff_by(unlist(per_gene(mk(utr[side == "3"]))), c(CDS, PCSS, U5)); U3 <- glob(utr3)
 
@@ -123,7 +125,7 @@ fams <- list(
   mirna_prom = lift_family("mirna.prom", CDS))
 
 ## ---------- masks ----------
-gap <- fread(file.path(res, "gap.txt.gz"), header = FALSE)[V2 %in% chroms]
+gap <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "gap.txt.gz"))), header = FALSE)[V2 %in% chroms]
 bl <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "ENCFF356LFX.bed.gz"))), header = FALSE)[V1 %in% chroms]
 MASK <- reduce(c(G(gap$V2, gap$V3 + 1L, gap$V4), G(bl$V1, bl$V2 + 1L, bl$V3)))
 lm <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "GRCh38_alllowmapandsegdupregions.bed.gz"))),

@@ -10,7 +10,10 @@ suppressPackageStartupMessages(library(data.table))
 a <- commandArgs(TRUE); q_cut <- as.numeric(a[5])
 ad <- fread(a[1]); info <- fread(a[4])
 fams <- unique(ad$family)
-read_fam <- function(dir, suffix, f) { p <- file.path(dir, paste0(f, suffix)); if (file.exists(p)) fread(p) else NULL }
+read_fam <- function(dir, suffix, f) {
+  p <- file.path(dir, paste0(f, suffix)); if (!file.exists(p)) return(NULL)
+  if (grepl("\\.gz$", p)) fread(cmd = paste("gzip -dc", shQuote(p))) else fread(p)
+}
 dir.create("combined"); summ <- list(); cands <- list()
 pdf("combined/qq_by_family_method.pdf", width = 12, height = 4)
 for (f in fams) {
