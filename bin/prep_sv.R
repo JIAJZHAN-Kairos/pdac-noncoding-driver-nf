@@ -132,11 +132,12 @@ xb <- bp[, .(i = .I, chr, s = pos - btol, e = pos + btol)]; setkey(xb, chr, s, e
 yb <- bp[, .(donor2 = donor, chr, s = pos, e = pos)]
 hb <- foverlaps(yb, xb, type = "within", nomatch = 0L)[, .(bp_donors = uniqueN(donor2)), by = i]
 bp[, bp_donors := 1L][hb$i, bp_donors := hb$bp_donors]
-fwrite(merge(bp[bp_donors >= bmin], ds, by = "donor")[order(chr, pos)], "sv_removed_breakpoints.tsv.gz", sep = "\t")
+rb <- merge(bp[bp_donors >= bmin], ds, by = "donor")[order(chr, pos)]
+fwrite(rb, "sv_removed_breakpoints.tsv.gz", sep = "\t")
 S$breakpoints_removed_recurrent <- bp[bp_donors >= bmin, .N]
 bp <- bp[bp_donors < bmin][, bp_donors := NULL]
 fs <- rbind(jx[!is.na(reason), .(n = .N, unit = "junctions"), by = .(source, reason)],
-            merge(fread("sv_removed_breakpoints.tsv.gz")[, .(donor)], ds, by = "donor")[, .(n = .N, unit = "breakpoints", reason = "recurrent_breakpoint"), by = source],
+            rb[, .(n = .N, unit = "breakpoints", reason = "recurrent_breakpoint"), by = source],
             jk[, .(n = .N, unit = "junctions", reason = "kept"), by = source], use.names = TRUE)
 fwrite(fs[order(source, unit, reason)], "sv_filter_by_source.tsv", sep = "\t")
 S$breakpoints_unique <- nrow(bp)
