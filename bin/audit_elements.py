@@ -14,7 +14,8 @@ import collections, csv, os, sys
 
 d = sys.argv[1]
 old = sys.argv[2] if len(sys.argv) > 2 else None
-SEGF = {"promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr"}
+SEGF = {"promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr",
+        "pdac_active_enh", "ctcf_sites"}
 def min_bp(f): return 0 if f.startswith("mirna") else 20 if f in ("pc_ss", "utr5", "utr3") else 50
 
 def read_bed(p):
@@ -93,12 +94,13 @@ def ov(a, b):
 fams = sorted(M)
 # overlap policy (accepted 2026-12-04): families are tested separately with per-family BH, so overlaps are kept and
 # recorded by category; only an overlap touching a gene-anchored family outside the PCAWG rules is a failure.
-#   rule          : promcore x utr5 / utr3; lncrna_ncrna x lncrna_promcore; mirna_mat within mirna_pre
+#   rule          : promcore x utr5 / utr3; lncrna_ncrna x lncrna_promcore; mirna_mat within mirna_pre; pdac_active_enh within pdac_ocr
 #   mirna_vs_gene : miRNA families subtract CDS only (PCAWG)
 #   cross_source  : two independent non-gene-anchored annotations (enhancers, lncRNA, small RNA, miRNA promoter, ATAC)
 #   conflict      : anything else touching a gene-anchored family
 GA = {"cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext"}
-RULE = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre"), ("lncrna_ncrna", "lncrna_promcore")}
+RULE = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre"), ("lncrna_ncrna", "lncrna_promcore"),
+        ("pdac_active_enh", "pdac_ocr")}
 def cat(a, b):
     if (a, b) in RULE: return "rule"
     if (a.startswith("mirna") and b in GA) or (b.startswith("mirna") and a in GA): return "mirna_vs_gene"
@@ -126,16 +128,18 @@ check("key loci", not fail, "; ".join(fail) if fail else f"{len(kl)} loci")
 
 # per-family summary (and comparison with a previous build)
 cnt = collections.Counter(fam.values())
-summary = [(f, cnt[f], tot[f]) for f in fams]
+raw = collections.Counter()
+for i, s in seg.items(): raw[fam[i]] += sum(e - b for _, b, e in s)
+summary = [(f, cnt[f], raw[f], tot[f]) for f in fams]
 if old:
     oseg, ofam = read_bed(old)
     ocnt = collections.Counter(ofam.values())
     obp = collections.Counter()
     for i, s in oseg.items(): obp[ofam[i]] += sum(e - b for _, b, e in s)
 with open(os.path.join(d, "audit_summary.tsv"), "w") as fo:
-    fo.write("family\telements\tbp" + ("\tprev_elements\tprev_bp" if old else "") + "\n")
-    for f, n, b in summary:
-        fo.write(f"{f}\t{n}\t{b}" + (f"\t{ocnt.get(f, 0)}\t{obp.get(f, 0)}" if old else "") + "\n")
+    fo.write("family\telements\tbp\tbp_merged" + ("\tprev_elements\tprev_bp" if old else "") + "\n")
+    for f, n, b, bm in summary:
+        fo.write(f"{f}\t{n}\t{b}\t{bm}" + (f"\t{ocnt.get(f, 0)}\t{obp.get(f, 0)}" if old else "") + "\n")
 with open(os.path.join(d, "audit_checks.tsv"), "w") as fo:
     fo.write("check\tresult\tdetail\n")
     for r in res: fo.write("\t".join(map(str, r)) + "\n")

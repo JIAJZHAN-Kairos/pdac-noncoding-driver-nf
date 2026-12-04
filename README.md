@@ -3,7 +3,7 @@
 Recurrent non-coding element mutations in PDAC whole genomes, using one uniform element set and
 three driver methods.
 
-## Elements (GRCh38, definition v3)
+## Elements (GRCh38, definition v4)
 PCAWG element rules (Rheinbay et al. 2020 *Nature*, Supplementary Note 4), rebuilt on GENCODE v41
 (`bin/build_elements.R`). Precedence: cds > pc_ss > utr5 > utr3 > promcore > prom_ext; every other family
 minus all of them ("gene-anchored"), except miRNA families (minus CDS only, as PCAWG).
@@ -16,25 +16,34 @@ minus all of them ("gene-anchored"), except miRNA families (minus CDS only, as P
 | utr3 | 3'UTR minus CDS, pc_ss, utr5 |
 | promcore | TSS ±200 bp, minus CDS, pc_ss (overlaps utr5 by the PCAWG rule) |
 | prom_ext | TSS −2,000 to −201 bp (upstream), minus CDS, pc_ss, utr5, utr3, promcore |
-| enhancers, lncrna_ncrna, lncrna_promcore, smallrna_ncrna | PCAWG hg19 sets (`grch37.PCAWG_noncoding.bed`), lifted to hg38 (≥95% bp, one chromosome), minus gene-anchored |
+| lncrna_ncrna | GENCODE v41 lncRNA exons (gene_type and transcript_type lncRNA), collapsed per gene, minus gene-anchored |
+| lncrna_promcore | GENCODE v41 lncRNA TSS ±200 bp (transcripts without `mRNA_start_NF`), per gene, minus gene-anchored |
+| enhancers, smallrna_ncrna | PCAWG hg19 sets (`grch37.PCAWG_noncoding.bed`), lifted to hg38 (≥95% bp, one chromosome), minus gene-anchored |
 | mirna_pre, mirna_mat | PCAWG miRBase entries only (TJU predicted miRNAs dropped), lifted, minus CDS |
 | mirna_prom | PCAWG miRNA promoters, lifted, minus CDS |
 | pdac_ocr | distal PDAC tumour-cell open chromatin: ATAC peaks of EpCAM-sorted malignant cells from 54 resected PDAC (Dhara et al. 2021 *Nat Commun*, GSE124229), lifted to hg38 (95–105% width, one chromosome); peaks touching a protein-coding promoter window (TSS −2 kb/+200 bp) are not tested; distal peaks minus gene-anchored. `element_id = pdac_ocr::<chr38>:<start0>-<end>::<nearest gene>::<gene id>` (hg38 peak span) |
+| pdac_active_enh | the pdac_ocr elements whose peak overlaps an H3K27ac peak in ≥2 of 7 PDAC cell lines (Diaferia et al. 2016 *EMBO J*, GSE64557; 4 classical, 3 quasi-mesenchymal; hg19 MACS peaks lifted to hg38); a subset of pdac_ocr, same ids |
+| ctcf_sites | ENCODE CTCF IDR peaks (Panc1 and 11 normal pancreas tissue experiments, GRCh38) merged; regions bound in Panc1 or ≥3 tissues; best JASPAR MA0139.2 match per region (log-odds score with P ≤ 1e-4, either strand); element = motif ±20 bp; sites touching gene-anchored bases are not tested. `element_id = ctcf_sites::<chr>:<start0>-<end>::<motif strand>` |
 
 Promoter TSSs come from protein-coding transcripts without the GENCODE tag `mRNA_start_NF`.
 Assembly gaps and the ENCODE blacklist (ENCFF356LFX) are removed; then segments < 20 bp are dropped in the
-region families built by subtraction (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr) and
+region families built by subtraction (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr,
+pdac_active_enh, ctcf_sites) and
 elements shorter than 50 bp in total are dropped (20 bp for pc_ss, utr5, utr3; no limit for miRNA). GIAB v3.3
 low-mappability / segdup bases are recorded per element (post-filter flag).
 
 Families overlap where independent sources overlap (e.g. PCAWG enhancers and ATAC peaks) and where the PCAWG rules
-allow it (promcore x utr5/utr3, lncRNA exon x lncRNA promoter, miRNA minus CDS only). These overlaps are kept and
+allow it (promcore x utr5/utr3, lncRNA exon x lncRNA promoter, miRNA minus CDS only; pdac_active_enh is a subset of
+pdac_ocr by design). These overlaps are kept and
 recorded by category, since every family is tested and corrected separately; no overlap may touch a gene-anchored
 family outside those rules.
 
 Audit outputs: `element_audit.tsv` (definition-of-done checks), `family_overlap_bp.tsv` and
 `family_overlap_pairs.tsv` (pairwise overlap by category), `key_loci_check.tsv`, `element_filter_audit.tsv`,
-`pdac_ocr_annotation.tsv` (1:1 with the BED) and `pdac_ocr_peak_audit.tsv` (status of every peak).
+`pdac_ocr_annotation.tsv` (1:1 with the BED; H3K27ac line counts per peak) and `pdac_ocr_peak_audit.tsv` (status of
+every peak), `lncrna_annotation.tsv` (v41 lncRNA genes, flag for the PCAWG GENCODE v19 set),
+`ctcf_sites_annotation.tsv` (every motif site: score, Panc1 / tissue support, gene-anchored, in final BED).
+pdac_active_enh and ctcf_sites are built only when their resource files are present.
 `bin/audit_elements.py <elements dir> [previous BED]` re-checks the same items from the files alone.
 
 ## Mutations

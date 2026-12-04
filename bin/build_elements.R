@@ -10,19 +10,27 @@
 #      prom_ext : TSS -2,000 to -201 bp (upstream), per gene, minus CDS, pc_ss, utr5, utr3, promcore
 #    TSSs come from protein-coding transcripts without the GENCODE tag mRNA_start_NF
 #    (5' end not found: their first base is not a TSS).
+#  - lncRNA families rebuilt on GENCODE v41 (gene_type and transcript_type lncRNA), minus all gene-anchored bases:
+#      lncrna_ncrna    : lncRNA exons collapsed per gene
+#      lncrna_promcore : lncRNA TSS +/-200 bp (transcripts without mRNA_start_NF), per gene
+#    lncrna_annotation.tsv flags genes present in the PCAWG (GENCODE v19) lncRNA set.
 #  - Other PCAWG families lifted hg19 -> hg38 from grch37.PCAWG_noncoding.bed
 #    (Dig download of the Rheinbay 2020 element universe):
-#      enhancers, lncrna.ncrna, lncrna.promCore, smallrna.ncrna : minus all gene-anchored bases
-#        (CDS, pc_ss, utr5, utr3, promcore, prom_ext)
+#      enhancers, smallrna.ncrna : minus all gene-anchored bases (CDS, pc_ss, utr5, utr3, promcore, prom_ext)
 #      mirna_pre / mirna_mat : miRBase entries only (TJU predicted miRNAs dropped), minus CDS
 #      mirna.prom : minus CDS
 #  - pdac_ocr: Dhara et al. 2021 Nat Commun (GSE124229) ATAC peaks of EpCAM-sorted PDAC tumour cells
 #    (hg19). Peaks overlapping a protein-coding promoter window (TSS -2,000 / +200 bp) are promoter-proximal
 #    and are not tested (whole peak out; no holes cut at TSSs). Distal peaks minus gene-anchored bases.
 #    element_id = pdac_ocr::<chr38>:<peak start0>-<peak end>::<nearest gene>::<gene id> (hg38 peak span).
+#  - pdac_active_enh (optional): the pdac_ocr elements whose peak overlaps an H3K27ac peak in >= 2 of 7 PDAC cell
+#    lines (Diaferia et al. 2016 EMBO J, GSE64557, hg19 MACS peaks lifted to hg38); a subset of pdac_ocr.
+#  - ctcf_sites (optional): CTCF motif anchors. ENCODE CTCF IDR peaks (Panc1 and 11 normal pancreas tissues, GRCh38)
+#    merged; regions bound in Panc1 or in >= 3 tissues; best JASPAR MA0139.2 match per region (log-odds score
+#    with P <= 1e-4 per position under a uniform background, the FIMO default; either strand); element = motif +/- 20 bp; sites touching gene-anchored bases are not tested.
 #  - All elements: hg38 assembly gaps and ENCODE blacklist ENCFF356LFX removed; then
 #      * segments < 20 bp dropped in region families built by subtraction
-#        (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr);
+#        (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr, pdac_active_enh, ctcf_sites);
 #      * elements shorter than 50 bp in total dropped (20 bp for pc_ss, utr5, utr3; no limit for mirna_*).
 #    GIAB v3.3 low-mappability/segdup bases recorded per element (flag; PCAWG-style post-filter later).
 # Output BED: 0-based half-open. Audit tables: element_audit.tsv, family_overlap_bp.tsv, key_loci_check.tsv,
@@ -49,10 +57,10 @@ per_gene <- function(gr) { l <- reduce(split(unstrand(gr), names(gr))); l[length
 glob <- function(l) reduce(unlist(l, use.names = FALSE))
 clip <- function(d) { d[, `:=`(start = pmax(1L, start), end = pmin(seqlengths(SI)[chr], end))]; d[end >= start] }
 
-## ---------- GENCODE v41 (protein-coding lines only) ----------
-say("Reading GENCODE v41 GTF (protein_coding genes)")
+## ---------- GENCODE v41 (protein-coding and lncRNA genes) ----------
+say("Reading GENCODE v41 GTF (protein_coding and lncRNA genes)")
 gtf <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "gencode.v41.annotation.gtf.gz")),
-                         "| grep -v '^#' | grep 'gene_type \"protein_coding\"'",
+                         "| grep -v '^#' | grep -E 'gene_type \"(protein_coding|lncRNA)\"'",
                          "| awk -F'\\t' '$3==\"transcript\"||$3==\"exon\"||$3==\"CDS\"||$3==\"stop_codon\"||$3==\"UTR\"'"),
              sep = "\t", header = FALSE, quote = "",
              col.names = c("chr","src","feature","start","end","score","strand","frame","attr"))
@@ -63,13 +71,16 @@ gtf[, `:=`(gene_id = ga(attr, "gene_id"), gene_type = ga(attr, "gene_type"),
            gene_name = ga(attr, "gene_name"),
            start_nf = grepl('tag "mRNA_start_NF"', attr, fixed = TRUE),
            basic = grepl('tag "basic"', attr, fixed = TRUE),
-           mane = grepl('tag "MANE_Select"', attr, fixed = TRUE))]
+           mane = grepl('tag "MANE_Select"', attr, fixed = TRUE),
+           canonical = grepl('tag "Ensembl_canonical"', attr, fixed = TRUE))]
 gtf[, attr := NULL]
 gtf <- gtf[!grepl("_PAR_Y$", gene_id)]
 pc <- gtf[gene_type == "protein_coding" & transcript_type == "protein_coding"]
+lnc <- gtf[gene_type == "lncRNA" & transcript_type == "lncRNA" & feature %in% c("transcript", "exon")]
 rm(gtf); invisible(gc())
-say("protein-coding genes: ", uniqueN(pc$gene_id), "; protein-coding transcripts: ", uniqueN(pc$transcript_id))
-genes <- unique(pc[, .(gene_id, gene_name)])
+say("protein-coding genes: ", uniqueN(pc$gene_id), "; protein-coding transcripts: ", uniqueN(pc$transcript_id),
+    "; lncRNA genes: ", uniqueN(lnc$gene_id), "; lncRNA transcripts: ", uniqueN(lnc$transcript_id))
+genes <- unique(rbind(pc[, .(gene_id, gene_name)], lnc[, .(gene_id, gene_name)]))
 mk <- function(d) G(d$chr, d$start, d$end, d$gene_id)
 
 cds <- per_gene(mk(pc[feature %in% c("CDS", "stop_codon")])); CDS <- glob(cds)
@@ -118,6 +129,14 @@ PROMWIN <- reduce(G(tss_ok$chr, pmax(1L, fifelse(tss_ok$strand == "+", tss_ok$ts
                     pmin(seqlengths(SI)[tss_ok$chr], fifelse(tss_ok$strand == "+", tss_ok$tss + 200L, tss_ok$tss + 2000L))))
 GENE_ANCH <- reduce(c(CDS, PCSS, U5, U3, PROM, PEXT))
 
+## ---------- lncRNA (GENCODE v41) ----------
+ltx <- lnc[feature == "transcript"]
+ltx[, tss := fifelse(strand == "+", start, end)]
+lncrna_ncrna <- setdiff_by(unlist(per_gene(mk(lnc[feature == "exon"]))), GENE_ANCH)
+lncrna_promcore <- setdiff_by(unlist(per_gene(mk(core_win(ltx[start_nf == FALSE])))), GENE_ANCH)
+say("lncRNA: genes with exon bases left after gene-anchored subtraction ", length(lncrna_ncrna), " of ", uniqueN(lnc$gene_id),
+    "; with a promoter ", length(lncrna_promcore), " (", sum(ltx$start_nf), " lncRNA transcripts tagged mRNA_start_NF)")
+
 ## ---------- PCAWG hg19 families, lifted ----------
 say("Lifting PCAWG hg19 elements")
 chain_txt <- file.path(tempdir(), "hg19ToHg38.over.chain")
@@ -156,10 +175,20 @@ lg <- merge(lt[bid %in% blk[ok == TRUE & name %in% el[keep == TRUE, name], bid]]
 lift_family <- function(fam, sub_gr) {
   x <- lg[family == fam]; setdiff_by(G(x$chr38, x$start, x$end, x$name), sub_gr)
 }
+# PCAWG lncRNA set (GENCODE v19 + MiTranscriptome): kept only as a comparison flag
+pc_lnc <- unique(pb[family %in% c("lncrna.ncrna", "lncrna.promCore"), .(src, gid = sub("\\..*", "", tstrsplit(name, "::", keep = 4L)[[1]]))])
+la_l <- data.table(gene_id = unique(lnc$gene_id))
+la_l[, `:=`(symbol = genes$gene_name[match(gene_id, genes$gene_id)],
+            in_pcawg_v19 = sub("\\..*", "", gene_id) %in% pc_lnc[src == "gencode", gid],
+            has_lncrna_ncrna = gene_id %in% names(lncrna_ncrna), has_lncrna_promcore = gene_id %in% names(lncrna_promcore))]
+fwrite(la_l, file.path(out, "lncrna_annotation.tsv"), sep = "\t")
+say("lncRNA v41 genes also in the PCAWG GENCODE v19 set: ", sum(la_l$in_pcawg_v19), " of ", nrow(la_l),
+    "; PCAWG v19 lncRNA genes: ", uniqueN(pc_lnc[src == "gencode", gid]), "; PCAWG MiTranscriptome lncRNAs (not used): ",
+    uniqueN(pc_lnc[src != "gencode", gid]))
 
 ## ---------- PDAC tumour-cell open chromatin (optional) ----------
 ocr_f <- file.path(res, "pdac_atac_dhara2021_hg19.bed")
-pdac_ocr <- NULL
+pdac_ocr <- NULL; pdac_active_enh <- NULL
 if (file.exists(ocr_f)) {
   oc <- fread(ocr_f, header = FALSE, col.names = c("chr", "start0", "end"))[chr %in% chroms]
   oc[, `:=`(pid = .I, w = end - start0, peak_hg19 = sprintf("%s:%d-%d", chr, start0, end))]
@@ -190,23 +219,113 @@ if (file.exists(ocr_f)) {
   }
   say("PDAC ATAC peaks (hg19): ", nrow(oc), "; lifted to hg38: ", nrow(ok), "; promoter-proximal (TSS -2kb/+200): ",
       sum(ok$proximal), "; distal: ", sum(!ok$proximal))
+  hk_f <- file.path(res, "h3k27ac_pdac_diaferia2016_hg19.bed.gz")
+  if (file.exists(hk_f)) {
+    hk <- fread(cmd = paste("gzip -dc", shQuote(hk_f)), header = FALSE,
+                col.names = c("chr", "start0", "end", "line", "subtype"))[chr %in% chroms]
+    hk[, i := .I]
+    hl <- liftOver(GRanges(hk$chr, IRanges(hk$start0 + 1L, hk$end)), ch)
+    hu <- unlist(hl)
+    hs <- data.table(i = rep(seq_along(hl), lengths(hl)), chr38 = as.character(seqnames(hu)), s = start(hu), e = end(hu))[
+      , .(nchr = uniqueN(chr38), chr38 = chr38[1], s = min(s), e = max(e), w38 = sum(e - s + 1L)), by = i]
+    hs <- merge(hs, hk[, .(i, w = end - start0, line, subtype)], by = "i")
+    hs <- hs[nchr == 1 & chr38 %in% chroms & w38 / w >= 0.95 & w38 / w <= 1.05]
+    say("H3K27ac peaks (7 PDAC lines, hg19): ", nrow(hk), "; lifted to hg38: ", nrow(hs))
+    hh <- findOverlaps(G(ok$chr38, ok$s38, ok$e38), G(hs$chr38, hs$s, hs$e))   # ok after the duplicate collapse
+    hv <- data.table(q = queryHits(hh), line = hs$line[subjectHits(hh)], subtype = hs$subtype[subjectHits(hh)])[
+      , .(n = uniqueN(line), ncl = uniqueN(line[subtype == "classical"]), nqm = uniqueN(line[subtype == "QM"]),
+          lines = paste(sort(unique(line)), collapse = ",")), by = q]
+    ok[, `:=`(h3k27ac_n_lines = 0L, h3k27ac_n_classical = 0L, h3k27ac_n_qm = 0L, h3k27ac_lines = "")]
+    ok[hv$q, `:=`(h3k27ac_n_lines = hv$n, h3k27ac_n_classical = hv$ncl, h3k27ac_n_qm = hv$nqm, h3k27ac_lines = hv$lines)]
+    say("distal ATAC peaks by number of PDAC lines with H3K27ac: ",
+        paste(names(table(ok[proximal == FALSE, h3k27ac_n_lines])), table(ok[proximal == FALSE, h3k27ac_n_lines]), sep = ":", collapse = " "))
+  }
   x <- merge(lt2[pid %in% ok[proximal == FALSE, pid]], ok[, .(pid, element_id)], by = "pid")
   xg <- G(x$chr38, x$start, x$end, x$element_id)
   say("distal peaks touching gene-anchored bases (exon/UTR/splice; subtracted): ",
       uniqueN(names(xg)[overlapsAny(xg, GENE_ANCH)]))
   pdac_ocr <- setdiff_by(xg, GENE_ANCH)
+  if ("h3k27ac_n_lines" %in% names(ok)) {
+    act <- ok[proximal == FALSE & h3k27ac_n_lines >= 2, element_id]
+    pdac_active_enh <- pdac_ocr[names(pdac_ocr) %in% act]
+    names(pdac_active_enh) <- sub("^pdac_ocr::", "pdac_active_enh::", names(pdac_active_enh))
+  }
+}
+
+## ---------- CTCF motif anchors (optional) ----------
+ct_f <- file.path(res, "ctcf_encode_pancreas_grch38.bed.gz"); jf <- file.path(res, "jaspar_MA0139.2_CTCF.jaspar")
+ctcf_sites <- NULL
+if (file.exists(ct_f) && file.exists(jf)) {
+  suppressPackageStartupMessages({ library(Biostrings); library(BSgenome.Hsapiens.UCSC.hg38) })
+  cp <- fread(cmd = paste("gzip -dc", shQuote(ct_f)), header = FALSE,
+              col.names = c("chr", "start0", "end", "summit", "sample", "file"))[chr %in% chroms]
+  cg <- G(cp$chr, cp$start0 + 1L, cp$end)
+  reg <- reduce(cg)
+  h <- findOverlaps(reg, cg)
+  sup <- data.table(r = queryHits(h), sample = cp$sample[subjectHits(h)])[
+    , .(panc1 = any(sample == "Panc1"), n_tissue = uniqueN(sample[sample != "Panc1"])), by = r]
+  sup <- sup[panc1 | n_tissue >= 3][order(r)]
+  rg <- reg[sup$r]
+  jl <- readLines(jf)[-1]
+  m <- t(sapply(jl, function(l) scan(text = gsub("[^0-9]", " ", substring(trimws(l), 2)), quiet = TRUE)))
+  stopifnot(nrow(m) == 4, !anyNA(m))
+  rownames(m) <- substr(trimws(jl), 1, 1)
+  m <- m[c("A", "C", "G", "T"), ]
+  pwm <- log2(sweep(m + 0.25, 2, colSums(m) + 1, "/") / 0.25)
+  K <- ncol(pwm)
+  # score threshold for P(score >= t) <= 1e-4 per position and strand under a uniform background (FIMO default);
+  # exact distribution by convolution over columns (scores rounded to 0.001). Biostrings' "85%" means 85% of maxScore,
+  # far stricter (only ~7% of Panc1 peaks matched), so a p-value threshold is used instead.
+  pthr <- function(pwm, p) {
+    sc <- round(pwm * 1000); d <- c(`0` = 1)
+    for (j in seq_len(ncol(pwm))) {
+      v <- as.numeric(names(d)); x <- unlist(lapply(1:4, function(b) setNames(d / 4, v + sc[b, j])))
+      d <- tapply(x, as.numeric(names(x)), sum)
+    }
+    v <- as.numeric(names(d)); o <- order(-v); v[o][max(which(cumsum(d[o]) <= p))] / 1000
+  }
+  CTCF_P <- 1e-4; thr <- pthr(pwm, CTCF_P)
+  sq <- getSeq(BSgenome.Hsapiens.UCSC.hg38::Hsapiens, rg)
+  sep <- 50L
+  cat_s <- DNAString(paste(as.character(sq), collapse = strrep("N", sep)))
+  off <- c(0L, cumsum(width(sq) + sep)[-length(sq)])      # 0-based offset of each region in cat_s
+  scan1 <- function(p, strand) {
+    hits <- suppressWarnings(matchPWM(p, cat_s, min.score = thr, with.score = TRUE))
+    st <- start(hits); r <- findInterval(st - 1L, off)
+    inside <- st - off[r] + K - 1L <= width(sq)[r]
+    data.table(r = r[inside], pos = (st - off[r])[inside], score = mcols(hits)$score[inside], strand = strand)
+  }
+  mt <- rbind(scan1(pwm, "+"), scan1(reverseComplement(pwm), "-"))
+  mt[, rel := (score - minScore(pwm)) / (maxScore(pwm) - minScore(pwm))]
+  best <- mt[order(r, -score)][!duplicated(r)]
+  best[, `:=`(chr = as.character(seqnames(rg))[r], ms = start(rg)[r] + pos - 1L)]
+  best[, me := ms + K - 1L]
+  best[, `:=`(panc1 = sup$panc1[r], n_tissue = sup$n_tissue[r])]
+  best[, `:=`(s0 = pmax(1L, ms - 20L), e0 = pmin(seqlengths(SI)[chr], me + 20L))]
+  best[, element_id := sprintf("ctcf_sites::%s:%d-%d::%s", chr, s0 - 1L, e0, strand)]
+  stopifnot(!anyDuplicated(best$element_id))
+  sg0 <- G(best$chr, best$s0, best$e0, best$element_id)
+  best[, gene_anchored := overlapsAny(sg0, GENE_ANCH)]
+  say("CTCF: merged peak regions ", length(reg), "; bound in Panc1 or >=3 tissues ", length(rg),
+      "; with a MA0139.2 match (p < ", CTCF_P, ", log-odds score >= ", round(thr, 2), ") ", nrow(best), "; touching gene-anchored bases (not tested) ",
+      sum(best$gene_anchored), "; tested: Panc1-bound ", sum(best$panc1 & !best$gene_anchored),
+      ", tissue-only ", sum(!best$panc1 & !best$gene_anchored))
+  ctcf_ann <- best
+  ctcf_sites <- split(unname(sg0[!best$gene_anchored]), best$element_id[!best$gene_anchored])
 }
 
 fams <- list(
   cds = cds, pc_ss = pc_ss, utr5 = utr5, utr3 = utr3, promcore = promcore, prom_ext = prom_ext,
   enhancers = lift_family("enhancers", GENE_ANCH),
-  lncrna_ncrna = lift_family("lncrna.ncrna", GENE_ANCH),
-  lncrna_promcore = lift_family("lncrna.promCore", GENE_ANCH),
+  lncrna_ncrna = lncrna_ncrna,
+  lncrna_promcore = lncrna_promcore,
   smallrna_ncrna = lift_family("smallrna.ncrna", GENE_ANCH),
   mirna_pre = lift_family("mirna_pre", CDS),
   mirna_mat = lift_family("mirna_mat", CDS),
   mirna_prom = lift_family("mirna.prom", CDS))
 if (!is.null(pdac_ocr)) fams$pdac_ocr <- pdac_ocr
+if (!is.null(pdac_active_enh)) fams$pdac_active_enh <- pdac_active_enh
+if (!is.null(ctcf_sites)) fams$ctcf_sites <- ctcf_sites
 
 ## ---------- masks ----------
 gap <- fread(cmd = paste("gzip -dc", shQuote(file.path(res, "gap.txt.gz"))), header = FALSE)[V2 %in% chroms]
@@ -218,10 +337,11 @@ LOWMAP <- reduce(G(lm$V1, lm$V2 + 1L, lm$V3))
 say("mask bp (gaps+blacklist): ", sum(width(MASK)), "; GIAB low-map/segdup bp: ", sum(width(LOWMAP)))
 
 ## ---------- mask, fragment filters, write ----------
-SEGF <- c("promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr")
+SEGF <- c("promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr",
+          "pdac_active_enh", "ctcf_sites")
 min_bp <- function(f) if (grepl("^mirna", f)) 0L else if (f %in% c("pc_ss", "utr5", "utr3")) 20L else 50L
-gs <- tx[, .(strand = strand[1]), by = gene_id]; gstr <- setNames(gs$strand, gs$gene_id)
-v41fam <- c("cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext")
+gs <- rbind(tx[, .(strand = strand[1]), by = gene_id], ltx[, .(strand = strand[1]), by = gene_id]); gstr <- setNames(gs$strand, gs$gene_id)
+v41fam <- c("cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext", "lncrna_ncrna", "lncrna_promcore")
 rows <- list(); faud <- list()
 for (f in names(fams)) {
   n_in <- length(fams[[f]])
@@ -241,7 +361,8 @@ for (f in names(fams)) {
     eid <- paste(f, gid, gname, sep = "::")
   } else {
     p <- tstrsplit(nm, "::", fill = NA)  # e.g. lncrna.ncrna::gencode::NAME::ENSG ; pdac_ocr::chr1:s-e::GENE::ENSG
-    gname <- p[[3]]; gid <- if (length(p) >= 4) p[[4]] else NA_character_
+    gname <- if (f == "ctcf_sites") rep(NA_character_, length(nm)) else p[[3]]
+    gid <- if (length(p) >= 4) p[[4]] else rep(NA_character_, length(nm))
     std <- "."; eid <- paste(f, sub("^[^:]+::", "", nm), sep = "::")
   }
   h <- findOverlaps(u, LOWMAP); lmbp <- numeric(length(u))
@@ -271,8 +392,12 @@ fwrite(summ, file.path(out, "family_summary.tsv"), sep = "\t"); print(summ)
 if (!is.null(pdac_ocr)) {
   po <- seg[family == "pdac_ocr", .(chr = chr[1], start0 = min(start0), end = max(end), bp = sum(end - start0),
                                     n_segments = .N, lowmap_frac = round(sum(lowmap_bp) / sum(end - start0), 4)), by = element_id]
-  ann <- merge(po, ok[, .(element_id, peak_hg19, peak_chr38 = chr38, peak_start0 = s38 - 1L, peak_end = e38,
-                          near_gene, near_gene_id, near_dist)], by = "element_id", all.x = TRUE)
+  hcols <- intersect(c("h3k27ac_n_lines", "h3k27ac_n_classical", "h3k27ac_n_qm", "h3k27ac_lines"), names(ok))
+  ann <- merge(po, ok[, c("element_id", "peak_hg19", "chr38", "s38", "e38", "near_gene", "near_gene_id", "near_dist", hcols), with = FALSE],
+               by = "element_id", all.x = TRUE)
+  setnames(ann, c("chr38", "e38"), c("peak_chr38", "peak_end"))
+  ann[, peak_start0 := s38 - 1L][, s38 := NULL]
+  ann[, in_pdac_active_enh := sub("^pdac_ocr::", "pdac_active_enh::", element_id) %in% seg[family == "pdac_active_enh", element_id]]
   stopifnot(!anyNA(ann$peak_hg19))
   ann[, in_final_bed := TRUE]
   fwrite(ann, file.path(out, "pdac_ocr_annotation.tsv"), sep = "\t")
@@ -283,6 +408,12 @@ if (!is.null(pdac_ocr)) {
   fwrite(pa[, .(peak_hg19, element_id, status, near_gene, near_dist)], file.path(out, "pdac_ocr_peak_audit.tsv"), sep = "\t")
   say("pdac_ocr peak status: ", paste(names(table(pa$status)), table(pa$status), collapse = "; "))
 }
+if (!is.null(ctcf_sites)) {
+  ctcf_ann[, in_final_bed := element_id %in% seg$element_id]
+  fwrite(ctcf_ann[, .(element_id, chr, motif_start0 = ms - 1L, motif_end = me, strand, score = round(score, 3), score_rel = round(rel, 4), panc1, n_tissue,
+                      gene_anchored, in_final_bed)], file.path(out, "ctcf_sites_annotation.tsv"), sep = "\t")
+  say("ctcf_sites annotation: ", nrow(ctcf_ann), " motif sites, ", sum(ctcf_ann$in_final_bed), " in the final BED")
+}
 
 ## ---------- overlap matrix (all families) ----------
 gl <- split(G(seg$chr, seg$start0 + 1L, seg$end), seg$family); gl <- endoapply(gl, reduce)
@@ -291,12 +422,12 @@ ovm <- sapply(fn, function(b) sapply(fn, function(a) if (a == b) sum(width(gl[[a
 fwrite(data.table(family = fn, ovm), file.path(out, "family_overlap_bp.tsv"), sep = "\t")
 # overlap categories:
 #  rule          : promcore x utr5 / utr3 (promcore subtracts CDS and pc_ss only, PCAWG); lncrna_ncrna x lncrna_promcore
-#                  (PCAWG lncRNA promoters keep exon 1); mirna_mat within mirna_pre
+#                  (lncRNA promoters keep exon 1, as PCAWG); mirna_mat within mirna_pre; pdac_active_enh within pdac_ocr
 #  mirna_vs_gene : miRNA families subtract CDS only (PCAWG), so intronic/UTR/promoter miRNAs overlap gene-anchored families
 #  cross_source  : two independent non-gene-anchored annotations (enhancers, lncRNA, small RNA, miRNA promoters, ATAC)
 #  conflict      : anything else touching a gene-anchored family (should be 0)
 GA <- c("cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext")
-rule <- c("promcore|utr5", "promcore|utr3", "mirna_mat|mirna_pre", "lncrna_ncrna|lncrna_promcore")
+rule <- c("promcore|utr5", "promcore|utr3", "mirna_mat|mirna_pre", "lncrna_ncrna|lncrna_promcore", "pdac_active_enh|pdac_ocr")
 pairs <- CJ(a = fn, b = fn)[a < b]
 pairs[, bp := mapply(function(x, y) ovm[x, y], a, b)]
 pairs[, `:=`(frac_a = bp / diag(ovm)[a], frac_b = bp / diag(ovm)[b])]
@@ -328,6 +459,9 @@ pts <- rbind(pts, data.table(locus = c("TERT_C228T", "TERT_C250T", "WDR74_promot
                              expect_family = c("promcore", "promcore", "promcore", "cds", "cds", "cds"),
                              expect_symbol = c("TERT", "TERT", "WDR74", "KRAS", "TP53", "CDKN2A")),
              hs19[, .(locus, chr, pos, expect_family, expect_symbol)])
+lc <- ltx[canonical == TRUE & gene_name %in% c("MALAT1", "NEAT1", "PVT1")][!duplicated(gene_name)]
+if (nrow(lc)) pts <- rbind(pts, data.table(locus = paste0(lc$gene_name, "_canonical_TSS"), chr = lc$chr, pos = lc$tss,
+                                           expect_family = "lncrna_promcore", expect_symbol = lc$gene_name))
 sg <- G(seg$chr, seg$start0 + 1L, seg$end)
 pts[, found := sapply(seq_len(.N), function(i) {
   if (is.na(pos[i])) return("liftover_failed")
@@ -340,6 +474,21 @@ pts[, pass := mapply(function(f, s, x) any(sapply(strsplit(f, "\\|")[[1]], funct
 # an upstream point taken by a higher-priority gene-anchored family (e.g. a head-to-head neighbour's promoter) is correct by the hierarchy
 pts[, shadowed := !pass & expect_family == "prom_ext" & grepl("(^|,)(cds|pc_ss|utr5|utr3|promcore):", found)]
 pts[, pass := pass | shadowed]
+if (!is.null(ctcf_sites)) {   # H19/IGF2 imprinting control region (CTCF-bound): 2-6 kb upstream of the H19 TSS
+  h19 <- ltx[gene_name == "H19" & canonical == TRUE][1]
+  if (!is.na(h19$chr)) {
+    up <- if (h19$strand == "-") c(h19$tss + 1500L, h19$tss + 6500L) else c(h19$tss - 6500L, h19$tss - 1500L)
+    cs_ <- seg[family == "ctcf_sites"]
+    win <- G(h19$chr, up[1], up[2])
+    nct <- sum(overlapsAny(G(cs_$chr, cs_$start0 + 1L, cs_$end), win))
+    npk <- sum(overlapsAny(cg, win))   # input ENCODE peaks: the ICR repeats are often unmappable, so none may be called
+    pts <- rbind(pts, data.table(locus = "H19_ICR_ctcf_sites", chr = h19$chr, pos = up[1], expect_family = "ctcf_sites",
+                                 expect_symbol = NA_character_,
+                                 found = paste0("ctcf_sites in H19 ICR window: ", nct, "; input CTCF peaks in window: ", npk,
+                                                if (npk == 0) " (input gap, not a build failure)" else ""),
+                                 masked = FALSE, pass = nct >= 1 | npk == 0, shadowed = FALSE), fill = TRUE)
+  }
+}
 fwrite(pts, file.path(out, "key_loci_check.tsv"), sep = "\t")
 say("key loci check: ", sum(pts$pass), "/", nrow(pts), " pass")
 capture.output(print(pts), file = logf, append = TRUE)
