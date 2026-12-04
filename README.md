@@ -3,9 +3,10 @@
 Recurrent non-coding element mutations in PDAC whole genomes, using one uniform element set and
 three driver methods.
 
-## Elements (GRCh38)
+## Elements (GRCh38, definition v3)
 PCAWG element rules (Rheinbay et al. 2020 *Nature*, Supplementary Note 4), rebuilt on GENCODE v41
-(`bin/build_elements.R`):
+(`bin/build_elements.R`). Precedence: cds > pc_ss > utr5 > utr3 > promcore > prom_ext; every other family
+minus all of them ("gene-anchored"), except miRNA families (minus CDS only, as PCAWG).
 
 | family | definition |
 |---|---|
@@ -13,12 +14,23 @@ PCAWG element rules (Rheinbay et al. 2020 *Nature*, Supplementary Note 4), rebui
 | pc_ss | intronic 6 bp donor / 20 bp acceptor, minus CDS |
 | utr5 | 5'UTR minus CDS, pc_ss |
 | utr3 | 3'UTR minus CDS, pc_ss, utr5 |
-| promcore | TSS ±200 bp of every protein-coding transcript, minus CDS, pc_ss |
-| enhancers, lncrna_*, smallrna_ncrna, mirna_* | PCAWG hg19 sets (`grch37.PCAWG_noncoding.bed`), lifted to hg38 (≥95% bp, one chromosome) |
-| pdac_ocr | PDAC tumour-cell open chromatin: ATAC-seq atlas of EpCAM-sorted malignant cells from 54 resected PDAC (Dhara et al. 2021 *Nat Commun*, GSE124229), lifted to hg38 (95–105% width, one chromosome), minus cds, pc_ss, utr5, utr3, promcore; nearest protein-coding TSS recorded |
+| promcore | TSS ±200 bp, minus CDS, pc_ss (overlaps utr5 by the PCAWG rule) |
+| prom_ext | TSS −2,000 to −201 bp (upstream), minus CDS, pc_ss, utr5, utr3, promcore |
+| enhancers, lncrna_ncrna, lncrna_promcore, smallrna_ncrna | PCAWG hg19 sets (`grch37.PCAWG_noncoding.bed`), lifted to hg38 (≥95% bp, one chromosome), minus gene-anchored |
+| mirna_pre, mirna_mat | PCAWG miRBase entries only (TJU predicted miRNAs dropped), lifted, minus CDS |
+| mirna_prom | PCAWG miRNA promoters, lifted, minus CDS |
+| pdac_ocr | distal PDAC tumour-cell open chromatin: ATAC peaks of EpCAM-sorted malignant cells from 54 resected PDAC (Dhara et al. 2021 *Nat Commun*, GSE124229), lifted to hg38 (95–105% width, one chromosome); peaks touching a protein-coding promoter window (TSS −2 kb/+200 bp) are not tested; distal peaks minus gene-anchored. `element_id = pdac_ocr::<chr38>:<start0>-<end>::<nearest gene>::<gene id>` (hg38 peak span) |
 
-Assembly gaps and the ENCODE blacklist (ENCFF356LFX) are removed. GIAB v3.3 low-mappability /
-segdup bases are recorded per element (post-filter flag).
+Promoter TSSs come from protein-coding transcripts without the GENCODE tag `mRNA_start_NF`.
+Assembly gaps and the ENCODE blacklist (ENCFF356LFX) are removed; then segments < 20 bp are dropped in the
+region families built by subtraction (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr) and
+elements shorter than 50 bp in total are dropped (20 bp for pc_ss, utr5, utr3; no limit for miRNA). GIAB v3.3
+low-mappability / segdup bases are recorded per element (post-filter flag).
+
+Audit outputs: `element_audit.tsv` (definition-of-done checks), `family_overlap_bp.tsv` and
+`family_overlap_pairs.tsv` (pairwise overlap by category), `key_loci_check.tsv`, `element_filter_audit.tsv`,
+`pdac_ocr_annotation.tsv` (1:1 with the BED) and `pdac_ocr_peak_audit.tsv` (status of every peak).
+`bin/audit_elements.py <elements dir> [previous BED]` re-checks the same items from the files alone.
 
 ## Mutations
 One MAF → one mutation set (`bin/prep_mutations.R`): MNPs split to SNVs, REF checked against hg38,

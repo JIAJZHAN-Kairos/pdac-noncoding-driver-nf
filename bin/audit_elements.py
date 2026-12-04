@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Independent audit of build_elements.R output (reads the files only; standard library).
+Usage: audit_elements.py <elements dir> [<previous elements_hg38.bed> for a per-family comparison]
+Checks (WP3a definition of done):
+  1. pdac_ocr_annotation.tsv is 1:1 with the pdac_ocr elements of elements_hg38.bed (ids, span, bp, segments)
+  2. element_info_hg38.tsv agrees with the BED
+  3. pdac_ocr: no final element with near_dist == 0
+  4. no segment < 20 bp in region families built by subtraction; no element below its family minimum
+  5. pairwise family overlap (bp); only promcore x utr5, promcore x utr3, mirna_mat x mirna_pre expected
+  6. key_loci_check.tsv: all pass
+"""
+import collections, csv, os, sys
+
+d = sys.argv[1]
+old = sys.argv[2] if len(sys.argv) > 2 else None
+SEGF = {"promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr"}
+def min_bp(f): return 0 if f.startswith("mirna") else 20 if f in ("pc_ss", "utr5", "utr3") else 50
+EXPECTED = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre")}
+
+def read_bed(p):
+    seg = collections.defaultdict(list); fam = {}
+    for l in open(p):
+        c, s, e, i, f, _ = l.rstrip("\n").split("\t")
+        seg[i].append((c, int(s), int(e))); fam[i] = f
+    return seg, fam
+
+seg, fam = read_bed(os.path.join(d, "elements_hg38.bed"))
+res = []
+def check(name, ok, detail=""):
+    res.append((name, "PASS" if ok else "FAIL", detail))
+
+# 1. annotation 1:1
+ann = list(csv.DictReader(open(os.path.join(d, "pdac_ocr_annotation.tsv")), delimiter="\t"))
+ocr = {i for i, f in fam.items() if f == "pdac_ocr"}
+aid = [r["element_id"] for r in ann]
+check("ocr annotation rows == BED elements", len(aid) == len(ocr), f"{len(aid)} vs {len(ocr)}")
+check("ocr annotation ids == BED ids", set(aid) == ocr and len(set(aid)) == len(aid))
+bad = 0
+for r in ann:
+    s = seg.get(r["element_id"], [])
+    if not s or (r["chr"], int(r["start0"]), int(r["end"]), int(r["bp"]), int(r["n_segments"])) != \
+            (s[0][0], min(x[1] for x in s), max(x[2] for x in s), sum(x[2] - x[1] for x in s), len(s)):
+        bad += 1
+check("ocr annotation span/bp/segments == BED", bad == 0, f"{bad} mismatches")
+# element id carries the hg38 peak span recorded in the annotation
+bad = sum(1 for r in ann if r["element_id"].split("::")[1] != f'{r["peak_chr38"]}:{r["peak_start0"]}-{r["peak_end"]}')
+check("ocr element_id == hg38 peak span", bad == 0, f"{bad} mismatches")
+# segments lie inside their peak
+bad = sum(1 for r in ann for c, s, e in seg[r["element_id"]]
+          if c != r["peak_chr38"] or s < int(r["peak_start0"]) or e > int(r["peak_end"]))
+check("ocr segments inside the peak span", bad == 0, f"{bad} segments outside")
+
+# 2. element_info vs BED
+info = {r["element_id"]: r for r in csv.DictReader(open(os.path.join(d, "element_info_hg38.tsv")), delimiter="\t")}
+bad = sum(1 for i, s in seg.items() if i not in info or int(info[i]["bp"]) != sum(e - b for _, b, e in s)
+          or int(info[i]["n_segments"]) != len(s) or info[i]["family"] != fam[i])
+check("element_info == BED", bad == 0 and len(info) == len(seg), f"{bad} mismatches; {len(info)} vs {len(seg)}")
+
+# 3. near_dist == 0
+n0 = sum(1 for r in ann if r["near_dist"] not in ("", "NA") and int(float(r["near_dist"])) == 0)
+check("ocr final elements with near_dist == 0", n0 == 0, str(n0))
+
+# 4. fragments / minimum length
+frag = collections.Counter(fam[i] for i, s in seg.items() if fam[i] in SEGF for _, b, e in s if e - b < 20)
+check("segments < 20 bp in region families", not frag, dict(frag))
+short = collections.Counter(fam[i] for i, s in seg.items() if sum(e - b for _, b, e in s) < min_bp(fam[i]))
+check("elements below family minimum length", not short, dict(short))
+lt20 = collections.Counter(fam[i] for i, s in seg.items() if not fam[i].startswith("mirna") and sum(e - b for _, b, e in s) < 20)
+check("non-miRNA elements < 20 bp", not lt20, dict(lt20))
+
+# 5. overlap matrix (merged intervals per family)
+iv = collections.defaultdict(lambda: collections.defaultdict(list))
+for i, s in seg.items():
+    for c, b, e in s: iv[fam[i]][c].append((b, e))
+def merge(L):
+    L.sort(); o = []
+    for b, e in L:
+        if o and b <= o[-1][1]: o[-1][1] = max(o[-1][1], e)
+        else: o.append([b, e])
+    return o
+M = {f: {c: merge(v) for c, v in x.items()} for f, x in iv.items()}
+tot = {f: sum(e - b for c in x for b, e in x[c]) for f, x in M.items()}
+def ov(a, b):
+    t = 0
+    for c in M[a]:
+        A, B = M[a][c], M[b].get(c, []); i = j = 0
+        while i < len(A) and j < len(B):
+            s, e = max(A[i][0], B[j][0]), min(A[i][1], B[j][1])
+            if s < e: t += e - s
+            if A[i][1] < B[j][1]: i += 1
+            else: j += 1
+    return t
+fams = sorted(M)
+rows = []
+for x in range(len(fams)):
+    for y in range(x + 1, len(fams)):
+        a, b = fams[x], fams[y]; o = ov(a, b)
+        if o: rows.append((a, b, o, o / tot[a], o / tot[b], (a, b) in EXPECTED))
+with open(os.path.join(d, "audit_overlap_pairs.tsv"), "w") as fo:
+    fo.write("family_a\tfamily_b\toverlap_bp\tfrac_of_a\tfrac_of_b\texpected\n")
+    for r in sorted(rows, key=lambda r: -r[2]):
+        fo.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]:.4f}\t{r[4]:.4f}\t{r[5]}\n")  # expected = strict DoD list
+GA = {"cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext"}
+RULE = EXPECTED | {("lncrna_ncrna", "lncrna_promcore")}
+def cat(a, b):
+    if (a, b) in RULE: return "rule"
+    if (a.startswith("mirna") and b in GA) or (b.startswith("mirna") and a in GA): return "mirna_vs_gene"
+    return "conflict" if (a in GA or b in GA) else "cross_source"
+bycat = collections.defaultdict(list)
+for r in rows: bycat[cat(r[0], r[1])].append(r)
+fmt = lambda L: "; ".join(f"{a}x{b} {o}bp ({fa:.1%}/{fb:.1%})" for a, b, o, fa, fb, _ in sorted(L, key=lambda r: -r[2]))
+check("overlaps touching a gene-anchored family (conflicts)", not bycat["conflict"], fmt(bycat["conflict"]))
+strict = [r for r in rows if not r[5]]
+check("strict DoD: only promcore x utr5 / utr3 and mirna_mat x mirna_pre", not strict,
+      ", ".join(f"{k} {len(v)} pairs {sum(r[2] for r in v)} bp" for k, v in sorted(bycat.items()) if k != "rule") +
+      "; rule-based extra: lncrna_ncrna x lncrna_promcore" * any(r[:2] == ("lncrna_ncrna", "lncrna_promcore") for r in rows))
+
+# 6. key loci
+kl = list(csv.DictReader(open(os.path.join(d, "key_loci_check.tsv")), delimiter="\t"))
+fail = [r["locus"] + "=" + r["found"] for r in kl if r["pass"] != "TRUE"]
+check("key loci", not fail, "; ".join(fail) if fail else f"{len(kl)} loci")
+
+# per-family summary (and comparison with a previous build)
+cnt = collections.Counter(fam.values())
+summary = [(f, cnt[f], tot[f]) for f in fams]
+if old:
+    oseg, ofam = read_bed(old)
+    ocnt = collections.Counter(ofam.values())
+    obp = collections.Counter()
+    for i, s in oseg.items(): obp[ofam[i]] += sum(e - b for _, b, e in s)
+with open(os.path.join(d, "audit_summary.tsv"), "w") as fo:
+    fo.write("family\telements\tbp" + ("\tprev_elements\tprev_bp" if old else "") + "\n")
+    for f, n, b in summary:
+        fo.write(f"{f}\t{n}\t{b}" + (f"\t{ocnt.get(f, 0)}\t{obp.get(f, 0)}" if old else "") + "\n")
+with open(os.path.join(d, "audit_checks.tsv"), "w") as fo:
+    fo.write("check\tresult\tdetail\n")
+    for r in res: fo.write("\t".join(map(str, r)) + "\n")
+for r in res: print(*r, sep="\t")
