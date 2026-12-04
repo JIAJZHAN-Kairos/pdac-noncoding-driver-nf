@@ -27,6 +27,11 @@ region families built by subtraction (promcore, prom_ext, enhancers, lncrna_*, s
 elements shorter than 50 bp in total are dropped (20 bp for pc_ss, utr5, utr3; no limit for miRNA). GIAB v3.3
 low-mappability / segdup bases are recorded per element (post-filter flag).
 
+Families overlap where independent sources overlap (e.g. PCAWG enhancers and ATAC peaks) and where the PCAWG rules
+allow it (promcore x utr5/utr3, lncRNA exon x lncRNA promoter, miRNA minus CDS only). These overlaps are kept and
+recorded by category, since every family is tested and corrected separately; no overlap may touch a gene-anchored
+family outside those rules.
+
 Audit outputs: `element_audit.tsv` (definition-of-done checks), `family_overlap_bp.tsv` and
 `family_overlap_pairs.tsv` (pairwise overlap by category), `key_loci_check.tsv`, `element_filter_audit.tsv`,
 `pdac_ocr_annotation.tsv` (1:1 with the BED) and `pdac_ocr_peak_audit.tsv` (status of every peak).

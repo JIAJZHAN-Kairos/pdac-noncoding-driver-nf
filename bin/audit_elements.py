@@ -6,7 +6,8 @@ Checks (WP3a definition of done):
   2. element_info_hg38.tsv agrees with the BED
   3. pdac_ocr: no final element with near_dist == 0
   4. no segment < 20 bp in region families built by subtraction; no element below its family minimum
-  5. pairwise family overlap (bp); only promcore x utr5, promcore x utr3, mirna_mat x mirna_pre expected
+  5. pairwise family overlap (bp) by category; overlaps are kept and recorded; none may touch a gene-anchored
+     family outside the PCAWG rules (promcore x utr5/utr3, lncRNA exon x promoter, miRNA minus CDS only)
   6. key_loci_check.tsv: all pass
 """
 import collections, csv, os, sys
@@ -15,7 +16,6 @@ d = sys.argv[1]
 old = sys.argv[2] if len(sys.argv) > 2 else None
 SEGF = {"promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr"}
 def min_bp(f): return 0 if f.startswith("mirna") else 20 if f in ("pc_ss", "utr5", "utr3") else 50
-EXPECTED = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre")}
 
 def read_bed(p):
     seg = collections.defaultdict(list); fam = {}
@@ -91,29 +91,33 @@ def ov(a, b):
             else: j += 1
     return t
 fams = sorted(M)
-rows = []
-for x in range(len(fams)):
-    for y in range(x + 1, len(fams)):
-        a, b = fams[x], fams[y]; o = ov(a, b)
-        if o: rows.append((a, b, o, o / tot[a], o / tot[b], (a, b) in EXPECTED))
-with open(os.path.join(d, "audit_overlap_pairs.tsv"), "w") as fo:
-    fo.write("family_a\tfamily_b\toverlap_bp\tfrac_of_a\tfrac_of_b\texpected\n")
-    for r in sorted(rows, key=lambda r: -r[2]):
-        fo.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]:.4f}\t{r[4]:.4f}\t{r[5]}\n")  # expected = strict DoD list
+# overlap policy (accepted 2026-12-04): families are tested separately with per-family BH, so overlaps are kept and
+# recorded by category; only an overlap touching a gene-anchored family outside the PCAWG rules is a failure.
+#   rule          : promcore x utr5 / utr3; lncrna_ncrna x lncrna_promcore; mirna_mat within mirna_pre
+#   mirna_vs_gene : miRNA families subtract CDS only (PCAWG)
+#   cross_source  : two independent non-gene-anchored annotations (enhancers, lncRNA, small RNA, miRNA promoter, ATAC)
+#   conflict      : anything else touching a gene-anchored family
 GA = {"cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext"}
-RULE = EXPECTED | {("lncrna_ncrna", "lncrna_promcore")}
+RULE = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre"), ("lncrna_ncrna", "lncrna_promcore")}
 def cat(a, b):
     if (a, b) in RULE: return "rule"
     if (a.startswith("mirna") and b in GA) or (b.startswith("mirna") and a in GA): return "mirna_vs_gene"
     return "conflict" if (a in GA or b in GA) else "cross_source"
+rows = []
+for x in range(len(fams)):
+    for y in range(x + 1, len(fams)):
+        a, b = fams[x], fams[y]; o = ov(a, b)
+        if o: rows.append((a, b, o, o / tot[a], o / tot[b], cat(a, b)))
+with open(os.path.join(d, "audit_overlap_pairs.tsv"), "w") as fo:
+    fo.write("family_a\tfamily_b\toverlap_bp\tfrac_of_a\tfrac_of_b\tcategory\n")
+    for r in sorted(rows, key=lambda r: (r[5], -r[2])):
+        fo.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]:.4f}\t{r[4]:.4f}\t{r[5]}\n")
 bycat = collections.defaultdict(list)
-for r in rows: bycat[cat(r[0], r[1])].append(r)
+for r in rows: bycat[r[5]].append(r)
 fmt = lambda L: "; ".join(f"{a}x{b} {o}bp ({fa:.1%}/{fb:.1%})" for a, b, o, fa, fb, _ in sorted(L, key=lambda r: -r[2]))
-check("overlaps touching a gene-anchored family (conflicts)", not bycat["conflict"], fmt(bycat["conflict"]))
-strict = [r for r in rows if not r[5]]
-check("strict DoD: only promcore x utr5 / utr3 and mirna_mat x mirna_pre", not strict,
-      ", ".join(f"{k} {len(v)} pairs {sum(r[2] for r in v)} bp" for k, v in sorted(bycat.items()) if k != "rule") +
-      "; rule-based extra: lncrna_ncrna x lncrna_promcore" * any(r[:2] == ("lncrna_ncrna", "lncrna_promcore") for r in rows))
+check("family overlaps: no conflict with gene-anchored families", not bycat["conflict"],
+      fmt(bycat["conflict"]) if bycat["conflict"] else
+      ", ".join(f"{k} {len(v)} pairs {sum(r[2] for r in v)} bp" for k, v in sorted(bycat.items())) + " (kept, recorded by category)")
 
 # 6. key loci
 kl = list(csv.DictReader(open(os.path.join(d, "key_loci_check.tsv")), delimiter="\t"))
