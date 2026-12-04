@@ -77,8 +77,17 @@ lifted to hg19; positions lifted onto inverted (minus-strand) chain blocks get r
 * element mutation profile (SNVs, indels, repeat indels, donors, max per donor, unique positions), `mut_class`
   and Dig SNV / indel burden columns.
 * flags: < 3 donors; > 50% low-mappability; mean ≥ 2 mutations per mutated donor (clustered / kataegis-like);
-  miR-548 (MADE1-derived), TJU predicted miRNA or tRNAscan-SE element; ≥ 50% of mutations are repeat indels.
-  `pass_postfilter` = consensus and no flag; `*_pf` = per-method calls without flags. Dig's FLAG is reported only.
+  miR-548 (MADE1-derived), TJU predicted miRNA or tRNAscan-SE element; ≥ 50% of mutations are repeat indels;
+  CTCF-site hypermutation (Katainen 2015): ≥ 50% of the element's mutations in CTCF sites (motif ±20 bp) and either
+  SBS17a/b-like (≥ 50% T>G/T>C SNVs) or mostly outside the motif core (`flag_ctcf_sbs17`), or the CTCF site is not
+  significant in the CTCF within-family test (`flag_ctcf_background`); applies to every family (e.g. an ATAC peak
+  carrying a CTCF site). `pass_postfilter` = consensus and no flag (ctcf_sites: also significant within family);
+  `*_pf` = per-method calls without flags. Dig's FLAG is reported only. `any_method_hits.tsv` = elements significant
+  in any method after flags, or consensus.
+* ctcf_sites within-family test: per CTCF binding stratum (bound in 0-2 / 3-5 / 6-8 / 9-11 of 11 ENCODE tissues),
+  negative-binomial fit of Dig SNV counts with Dig's expectation as offset (the stratum's own rate ratio and
+  overdispersion; constitutive sites carry ~1.5x the Dig expectation); `p_ctcf_within`, `q_ctcf_within`
+  (`ctcf_within_strata.tsv`).
 * candidate elements within 1 kb across families share a `locus_id`.
 * `calibration.tsv`: λ over all tested elements, over elements with expected ≥ 1, and the P < 1 conditional
   version; Dig observed/expected SNVs and indels per family. QQ plots use all tested elements.
@@ -92,7 +101,9 @@ pdac-fishhook-nf), breakpoints recurring across donors (±5 bp, ≥ 2 donors) an
 1 kb of a known L1 source element (`resources/line_elements.38.csv`). `bin/combine_sv.R` reports per-family
 BH and, per candidate, unique breakpoint positions, donors sharing one position, L1 overlap and caller
 composition; pass = significant, ≥ 3 donors, ≥ 3 unique positions, no shared position, no L1 overlap, not
-low-mappability, and no caller group > 80% beyond its share of breakpoints (binomial P < 0.05).
+low-mappability, not within 500 kb of a chromosome end (`flag_subtelomere`), and no caller group > 80% of its
+breakpoints beyond the group's share of all breakpoints (binomial P < 0.05). Breakpoint counts per caller group /
+source: `bp_esvee`, `bp_pcawg`, `bp_icgc`, `bp_sources`.
 
 ## Run
 ```

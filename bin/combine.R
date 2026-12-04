@@ -14,8 +14,22 @@
 #    flag_single_sample_cluster (mean >= 2 mutations per mutated donor, i.e. clustered / kataegis-like);
 #    flag_repeat_or_unverified (miR-548 family (MADE1 repeat-derived), TJU predicted miRNAs, tRNAscan-SE tRNAs);
 #    flag_repeat_indel (>= 50% of the element's mutations are indels in a homopolymer / short tandem repeat);
+#    flag_ctcf_sbs17 (CTCF-site hypermutation, Katainen 2015: >= 50% of the element's mutations lie in ctcf_sites
+#    elements (motif +-20 bp) AND, of those, >= 50% of SNVs are T>G/A>C or T>C/A>G (SBS17a/b-like) OR < 50% hit the
+#    motif core; applies to every family, so e.g. a pdac_ocr peak carrying a CTCF site is caught);
 #    dig_flag (Dig's FLAG, ~8% of elements in every family incl. KRAS / TP53: reported, not used as a filter).
-#    pass_postfilter = consensus and none of the other flags. *_pf columns: per-method calls without flags.
+#    flag_ctcf_background (>= 50% of the element's mutations lie in ctcf_sites elements and none of the CTCF sites it
+#    overlaps is significant in the ctcf_sites within-family test below; for ctcf_sites itself = not significant
+#    within family; e.g. a core-motif CTCF site inside a pdac_ocr peak that is unremarkable among CTCF sites);
+#    overlaps_ctcf_site: the element overlaps a ctcf_sites element (annotation only).
+#    pass_postfilter = consensus and none of the other flags; for ctcf_sites also significant in the within-family
+#    test below. *_pf columns: per-method calls without flags.
+#  - ctcf_sites within-family test: CTCF sites carry a site-intrinsic mutation-rate excess (whole family Dig SNV
+#    obs/exp ~1.2, highest at constitutively bound sites) that the genome-wide backgrounds of ActiveDriverWGS and Dig do
+#    not model. Per binding stratum (n_tissue 0-2 / 3-5 / 6-8 / 9-11 of 11 ENCODE tissues), Dig SNV counts are fitted
+#    with a negative binomial glm  obs ~ offset(log(Dig expected)), i.e. Dig's regional expectation rescaled by the
+#    stratum's own rate ratio with the stratum's overdispersion; p_ctcf_within = upper tail, BH over the family
+#    (q_ctcf_within). Strata fits in ctcf_within_strata.tsv.
 #  - mut_class: SNV (< 20% indels), indel (> 80% indels) or mixed, from the profile
 #  - locus clusters: candidate elements (consensus, or significant in any method after flags) of all families whose
 #    spans lie within 1 kb are given one locus_id, so one locus called in several families is read as one signal
@@ -26,6 +40,7 @@
 #    family's P values (q_*_family keeps the family-wide q); subset_<name>.tsv, subset_summary.tsv,
 #    consensus_candidates_subsets.tsv
 # Args: adwgs_all.tsv ofml_dir dig_dir element_info_hg38.tsv q_cut element_subsets.tsv elements_hg38.bed mut_annot.tsv.gz
+#       ctcf_sites_annotation.tsv
 suppressPackageStartupMessages({ library(data.table); library(GenomicRanges) })
 a <- commandArgs(TRUE); q_cut <- as.numeric(a[5])
 arg <- function(i) if (length(a) >= i && nzchar(a[i]) && file.exists(a[i])) a[i] else NA_character_
@@ -40,15 +55,35 @@ dir.create("combined")
 ## element mutation profiles
 bed <- if (!is.na(arg(7))) fread(arg(7), header = FALSE, col.names = c("chr", "start0", "end", "id", "family", "strand")) else NULL
 prof <- NULL
+ctcf <- if (!is.na(arg(9))) fread(arg(9))[in_final_bed %in% TRUE] else NULL
+cb <- if (!is.null(bed)) bed[family == "ctcf_sites"] else NULL
+cgr <- if (!is.null(cb) && nrow(cb)) GRanges(cb$chr, IRanges(cb$start0 + 1L, cb$end)) else NULL
+el2c <- if (!is.null(cgr)) { h <- findOverlaps(GRanges(bed$chr, IRanges(bed$start0 + 1L, bed$end)), cgr)
+                               unique(data.table(id = bed$id[queryHits(h)], ctcf_id = cb$id[subjectHits(h)])) } else data.table(id = character(), ctcf_id = character())
+el_ctcf <- unique(el2c$id)
+fams <- c(intersect("ctcf_sites", fams), setdiff(fams, "ctcf_sites"))   # ctcf_sites first: its within-family calls feed flag_ctcf_background
+ctcf_sig_ids <- character()
 if (!is.null(bed) && !is.na(arg(8))) {
   mu <- fread(cmd = paste("gzip -dc", shQuote(arg(8))))
-  h <- findOverlaps(GRanges(mu$chr, IRanges(mu$pos, mu$end)), GRanges(bed$chr, IRanges(bed$start0 + 1L, bed$end)))
+  mgr <- GRanges(mu$chr, IRanges(mu$pos, mu$end))
+  h <- findOverlaps(mgr, GRanges(bed$chr, IRanges(bed$start0 + 1L, bed$end)))
   hm <- unique(data.table(id = bed$id[subjectHits(h)], k = queryHits(h)))
-  hm[, `:=`(vt = mu$vt[k], donor = mu$donor[k], rep = mu$repeat_indel[k] %in% TRUE, p = paste(mu$chr[k], mu$pos[k]))]
+  # CTCF-site context per mutation: in a ctcf_sites element; in a motif core; SBS17a/b-like SNV (T>G/A>C, T>C/A>G)
+  in_ctcf <- if (!is.null(cgr)) overlapsAny(mgr, cgr) else rep(FALSE, nrow(mu))
+  in_core <- if (!is.null(ctcf)) overlapsAny(mgr, GRanges(ctcf$chr, IRanges(ctcf$motif_start0 + 1L, ctcf$motif_end)))
+             else if (!is.null(cb) && nrow(cb)) overlapsAny(mgr, GRanges(cb$chr, IRanges(cb$start0 + 21L, cb$end - 20L)))
+             else rep(FALSE, nrow(mu))
+  s17 <- if ("ref" %in% names(mu)) mu$vt == "SNV" & paste0(mu$ref, ">", mu$alt) %in% c("T>G", "A>C", "T>C", "A>G")
+         else rep(NA, nrow(mu))
+  hm[, `:=`(vt = mu$vt[k], donor = mu$donor[k], rep = mu$repeat_indel[k] %in% TRUE, p = paste(mu$chr[k], mu$pos[k]),
+            ctcf = in_ctcf[k], core = in_core[k], s17 = s17[k])]
   prof <- hm[, .(muts = .N, snv = sum(vt == "SNV"), indel = sum(vt != "SNV"), indel_repeat = sum(rep),
-                 donors = uniqueN(donor), max_muts_one_donor = max(table(donor)), unique_positions = uniqueN(p)), by = id]
-  rm(mu, h, hm); gc()
+                 donors = uniqueN(donor), max_muts_one_donor = max(table(donor)), unique_positions = uniqueN(p),
+                 ctcf_muts = sum(ctcf), ctcf_snv = sum(ctcf & vt == "SNV"), ctcf_core = sum(ctcf & core),
+                 ctcf_sbs17 = if (anyNA(s17)) NA_integer_ else sum(ctcf & s17)), by = id]
+  rm(mu, mgr, h, hm, in_ctcf, in_core, s17); gc()
 }
+strata <- list()
 
 bh <- function(x, cols = c("adwgs", "ofml", "dig")) for (m in cols) {
   p <- x[[paste0("p_", m)]]
@@ -67,9 +102,9 @@ call_sig <- function(x) {
   x[, consensus := n_methods_sig >= 2L]
   x[, consensus_ofml_full := (sig_adwgs + sig_ofml_full + sig_dig) >= 2L]
   x[, any_flag := flag_lt3_donors | flag_lowmap | flag_single_sample_cluster | flag_repeat_or_unverified |
-                  flag_repeat_indel]
+                  flag_repeat_indel | flag_ctcf_sbs17 | flag_ctcf_background]
   x[, `:=`(sig_adwgs_pf = sig_adwgs & !any_flag, sig_ofml_pf = sig_ofml & !any_flag, sig_dig_pf = sig_dig & !any_flag)]
-  x[, pass_postfilter := consensus & !any_flag]
+  x[, pass_postfilter := consensus & !any_flag & (family != "ctcf_sites" | sig_ctcf_within %in% TRUE)]
 }
 lam <- function(p) { p <- p[!is.na(p)]; if (length(p) < 10) NA_real_ else round(median(qchisq(pmin(p, 1), 1, lower.tail = FALSE)) / qchisq(0.5, 1), 3) }
 
@@ -101,8 +136,10 @@ for (f in fams) {
   x <- merge(x, info[, .(id = element_id, gene_id, symbol, n_segments, bp, lowmap_frac, chr)], by = "id", all.x = TRUE)
   if (!is.null(prof)) x <- merge(x, prof, by = "id", all.x = TRUE)
   else x[, `:=`(muts = NA_integer_, snv = NA_integer_, indel = NA_integer_, indel_repeat = NA_integer_, donors = NA_integer_,
-                max_muts_one_donor = NA_integer_, unique_positions = NA_integer_)]
-  for (cc in c("muts", "snv", "indel", "indel_repeat", "donors", "max_muts_one_donor", "unique_positions"))
+                max_muts_one_donor = NA_integer_, unique_positions = NA_integer_, ctcf_muts = NA_integer_, ctcf_snv = NA_integer_,
+                ctcf_core = NA_integer_, ctcf_sbs17 = NA_integer_)]
+  for (cc in c("muts", "snv", "indel", "indel_repeat", "donors", "max_muts_one_donor", "unique_positions", "ctcf_muts",
+               "ctcf_snv", "ctcf_core"))
     set(x, i = which(is.na(x[[cc]])), j = cc, value = 0L)
   x[, mut_class := fifelse(muts == 0L, NA_character_, fifelse(indel / muts > 0.8, "indel", fifelse(indel / muts < 0.2, "SNV", "mixed")))]
   x[, `:=`(flag_lt3_donors = mutated_donors < 3, flag_lowmap = lowmap_frac > 0.5,
@@ -111,6 +148,37 @@ for (f in fams) {
              (!is.na(dig_obs_samples) & dig_obs / pmax(dig_obs_samples, 1L) >= 2),
            flag_repeat_or_unverified = grepl("mir-548|miR-548|tjumirna|trnascanse", id),
            flag_repeat_indel = muts > 0L & indel_repeat / pmax(muts, 1L) >= 0.5)]
+  x[, `:=`(overlaps_ctcf_site = id %in% el_ctcf,
+           ctcf_share = fifelse(muts > 0L, ctcf_muts / pmax(muts, 1L), NA_real_),
+           ctcf_sbs17_frac = fifelse(ctcf_snv > 0L, ctcf_sbs17 / pmax(ctcf_snv, 1L), NA_real_),
+           ctcf_core_frac = fifelse(ctcf_muts > 0L, ctcf_core / pmax(ctcf_muts, 1L), NA_real_))]
+  x[, flag_ctcf_sbs17 := muts > 0L & ctcf_share >= 0.5 & ((ctcf_sbs17_frac >= 0.5) %in% TRUE | ctcf_core_frac < 0.5)]
+  ## ctcf_sites: within-family negative-binomial test per binding stratum (see header)
+  x[, `:=`(ctcf_n_tissue = NA_integer_, ctcf_stratum = NA_character_, ctcf_rate_ratio = NA_real_, ctcf_theta = NA_real_,
+           p_ctcf_within = NA_real_, q_ctcf_within = NA_real_, sig_ctcf_within = NA)]
+  if (f == "ctcf_sites" && !is.null(ctcf)) {
+    x[ctcf, on = c(id = "element_id"), ctcf_n_tissue := i.n_tissue]
+    x[, ctcf_stratum := as.character(cut(ctcf_n_tissue, c(-1, 2, 5, 8, 11), labels = c("0-2", "3-5", "6-8", "9-11")))]
+    k <- x[, which(tested_dig & !is.na(dig_exp_snv) & dig_exp_snv > 0 & !is.na(ctcf_stratum))]
+    for (st in sort(unique(x$ctcf_stratum[k]))) {
+      ks <- k[x$ctcf_stratum[k] == st]; y <- x[ks, .(o = as.integer(round(dig_obs_snv)), e = dig_exp_snv)]
+      fit <- tryCatch(suppressWarnings(MASS::glm.nb(o ~ 1 + offset(log(e)), data = y)), error = function(e) NULL)
+      r <- if (is.null(fit)) sum(y$o) / sum(y$e) else unname(exp(coef(fit)[1]))
+      th <- if (is.null(fit) || !is.finite(fit$theta) || fit$theta > 1e4) Inf else fit$theta
+      m <- r * y$e
+      p <- if (is.finite(th)) pnbinom(y$o - 1L, size = th, mu = m, lower.tail = FALSE) else ppois(y$o - 1L, m, lower.tail = FALSE)
+      p[y$o == 0L] <- 1
+      set(x, i = ks, j = "p_ctcf_within", value = p); set(x, i = ks, j = "ctcf_rate_ratio", value = r)
+      set(x, i = ks, j = "ctcf_theta", value = th)
+      strata[[st]] <- data.table(stratum = st, n_sites = length(ks), obs_snv = sum(y$o), exp_snv_dig = round(sum(y$e), 1),
+                                 rate_ratio = round(r, 3), theta = round(th, 3), fit = if (is.null(fit)) "poisson_ratio" else "glm.nb")
+    }
+    x[, q_ctcf_within := p.adjust(fifelse(is.na(p_ctcf_within), 1, p_ctcf_within), "BH")]
+    x[, sig_ctcf_within := q_ctcf_within < q_cut]
+    ctcf_sig_ids <- x[sig_ctcf_within %in% TRUE, id]
+  }
+  x[, flag_ctcf_background := !is.null(ctcf) & muts > 0L & ctcf_share >= 0.5 &
+                              !(id %in% el2c[ctcf_id %in% ctcf_sig_ids, id])]
   bh(x); call_sig(x)
   setorder(x, -n_methods_sig, q_adwgs)
   allx[[f]] <- x
@@ -118,7 +186,9 @@ for (f in fams) {
   summ[[f]] <- x[, .(family = f, elements = .N, tested_ofml = sum(tested_ofml), tested_dig = sum(tested_dig),
                      sig_adwgs = sum(sig_adwgs), sig_ofml = sum(sig_ofml), sig_ofml_full = sum(sig_ofml_full), sig_dig = sum(sig_dig),
                      sig_adwgs_pf = sum(sig_adwgs_pf), sig_ofml_pf = sum(sig_ofml_pf), sig_dig_pf = sum(sig_dig_pf),
-                     consensus = sum(consensus), consensus_ofml_full = sum(consensus_ofml_full), pass_postfilter = sum(pass_postfilter))]
+                     consensus = sum(consensus), consensus_ofml_full = sum(consensus_ofml_full),
+                     flag_ctcf_sbs17 = sum(flag_ctcf_sbs17), flag_ctcf_background = sum(flag_ctcf_background), sig_ctcf_within = sum(sig_ctcf_within, na.rm = TRUE),
+                     pass_postfilter = sum(pass_postfilter))]
   ## calibration
   # ActiveDriverWGS tests every element (no mutation -> P = 1); conditioning on fitted (mutated) elements inflates
   # lambda in families of tiny elements, so "all tested" = the whole family here
@@ -134,6 +204,13 @@ for (f in fams) {
     obs_snv = c(NA, NA, x[tested_dig == TRUE, sum(dig_obs_snv)]), exp_snv = c(NA, NA, x[tested_dig == TRUE, round(sum(dig_exp_snv), 1)]),
     obs_indel = c(NA, NA, x[tested_dig == TRUE, sum(dig_obs_indel)]), exp_indel = c(NA, NA, x[tested_dig == TRUE, round(sum(dig_exp_indel), 1)]))
   cal[[f]][, `:=`(obs_exp_snv = round(obs_snv / exp_snv, 3), obs_exp_indel = round(obs_indel / exp_indel, 3))]
+  if (any(!is.na(x$p_ctcf_within))) {
+    w <- x[!is.na(p_ctcf_within)]
+    cal[[f]] <- rbind(cal[[f]], data.table(family = f, method = "ctcf_within", n_tested = nrow(w), lambda_all_tested = lam(w$p_ctcf_within),
+      n_expected_ge1 = w[dig_exp_snv * ctcf_rate_ratio >= 1, .N], lambda_expected_ge1 = lam(w[dig_exp_snv * ctcf_rate_ratio >= 1, p_ctcf_within]),
+      obs_snv = sum(w$dig_obs_snv), exp_snv = round(sum(w$dig_exp_snv * w$ctcf_rate_ratio), 1)), fill = TRUE)
+    cal[[f]][method == "ctcf_within", obs_exp_snv := round(obs_snv / exp_snv, 3)]
+  }
   par(mfrow = c(1, 3))
   for (m in c("adwgs", "ofml", "dig")) {
     y <- switch(m, adwgs = x[, .(p = fifelse(is.na(p_adwgs), 1, p_adwgs), hi = exp_adwgs >= 1 & !is.na(exp_adwgs))],
@@ -161,11 +238,12 @@ if (!is.null(bed) && length(cand_ids)) {
   X[sp, on = "id", `:=`(locus_id = i.locus_id, locus_families = i.locus_families)]
 }
 for (f in fams) fwrite(X[family == f], file.path("combined", paste0(f, ".tsv")), sep = "\t")
-S <- rbindlist(summ); fwrite(S, "combined/family_summary.tsv", sep = "\t")
-fwrite(rbindlist(cal), "combined/calibration.tsv", sep = "\t")
+S <- rbindlist(summ)[order(family)]; fwrite(S, "combined/family_summary.tsv", sep = "\t")
+fwrite(rbindlist(cal, fill = TRUE)[order(family)], "combined/calibration.tsv", sep = "\t")
 fwrite(X[consensus == TRUE][order(family, -n_methods_sig, q_adwgs)], "combined/consensus_candidates.tsv", sep = "\t")
-fwrite(X[sig_adwgs_pf | sig_ofml_pf | sig_dig_pf | consensus][order(locus_id, family)], "combined/single_method_hits.tsv", sep = "\t")
-print(S); print(rbindlist(cal)[, .(family, method, n_tested, lambda_all_tested, lambda_expected_ge1, lambda_fitted_only, lambda_p_lt1_conditional, obs_exp_snv, obs_exp_indel)])
+fwrite(X[sig_adwgs_pf | sig_ofml_pf | sig_dig_pf | consensus][order(locus_id, family)], "combined/any_method_hits.tsv", sep = "\t")
+if (length(strata)) { fwrite(rbindlist(strata), "combined/ctcf_within_strata.tsv", sep = "\t"); print(rbindlist(strata)) }
+print(S); print(rbindlist(cal, fill = TRUE)[, .(family, method, n_tested, lambda_all_tested, lambda_expected_ge1, lambda_fitted_only, lambda_p_lt1_conditional, obs_exp_snv, obs_exp_indel)])
 
 ## pre-specified subsets
 if (!is.na(arg(6))) {

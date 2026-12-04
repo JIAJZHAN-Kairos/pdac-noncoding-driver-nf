@@ -17,6 +17,7 @@ process BUILD_ELEMENTS {
     path 'elements/elements_hg38.bed', emit: bed
     path 'elements/element_info_hg38.tsv', emit: info
     path 'elements/element_subsets.tsv', emit: subsets
+    path 'elements/ctcf_sites_annotation.tsv', emit: ctcf
     path 'elements/*'
     script:
     """
@@ -301,12 +302,13 @@ process COMBINE {
     path subsets
     path bed
     path mut_annot
+    path ctcf_annot
     output:
     path 'combined'
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
-    combine.R ${adwgs} ofml dig ${info} ${params.q_cut} ${subsets} ${bed} ${mut_annot}
+    combine.R ${adwgs} ofml dig ${info} ${params.q_cut} ${subsets} ${bed} ${mut_annot} ${ctcf_annot}
     """
 }
 
@@ -370,5 +372,5 @@ workflow {
 
     COMBINE(ch_adwgs_snv, ch_ofml_out.collect().ifEmpty([]), ch_dig_out.collect().ifEmpty([]),
             BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.subsets, BUILD_ELEMENTS.out.bed,
-            ANNOTATE_MUTATIONS(PREP_MUTATIONS.out.ofml).annot)
+            ANNOTATE_MUTATIONS(PREP_MUTATIONS.out.ofml).annot, BUILD_ELEMENTS.out.ctcf)
 }

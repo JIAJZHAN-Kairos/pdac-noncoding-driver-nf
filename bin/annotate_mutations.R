@@ -2,7 +2,7 @@
 # Per-mutation annotation used by the combine step (element mutation profiles and post-filter flags).
 # Input: ofml_mutations.tsv.gz from prep_mutations.R (CHROMOSOME POSITION REF ALT SAMPLE; GRCh38, no chr prefix;
 #        '-' indels; insertion POSITION = first base after the anchor).
-# Output: mut_annot.tsv.gz  chr pos end vt donor repeat_indel
+# Output: mut_annot.tsv.gz  chr pos end vt donor repeat_indel ref alt   (ref/alt as in the input, '-' for indels)
 #   pos..end : hg38 1-based span used for element overlap (SNV: the base; DEL: the deleted bases;
 #              INS: the first base after the insertion point)
 #   repeat_indel (indels only): the indel lies in a reference repeat of its own unit:
@@ -40,6 +40,6 @@ if (length(ix)) {
   unit <- rr[1, ]; span <- rr[2, ]
   m[ix, repeat_indel := (unit == 1L & span >= 6L) | (unit >= 2L & unit <= 6L & span >= pmax(3L * unit, 8L))]
 }
-fwrite(m[, .(chr, pos, end, vt, donor = SAMPLE, repeat_indel)], "mut_annot.tsv.gz", sep = "\t")
+fwrite(m[, .(chr, pos, end, vt, donor = SAMPLE, repeat_indel, ref = REF, alt = ALT)], "mut_annot.tsv.gz", sep = "\t")
 s <- m[, .(n = .N, repeat_indel = sum(repeat_indel %in% TRUE)), by = vt]
 fwrite(s, "mut_annot_summary.tsv", sep = "\t"); print(s)
