@@ -4,7 +4,8 @@
 #  - significant: q < q_cut and element_enriched
 #  - flags: < 3 donors; > 50% GIAB low-map/segdup; one caller group (esvee / pcawg / icgc) > 80% of donors
 #  - per element: donors by source and donor list (significant or q < 0.25 elements only)
-# Args: adwgs_<set>.tsv sv_breakpoints.tsv.gz element_info_hg38.tsv elements_hg38.bed set q_cut
+#  - pre-specified subsets (element_subsets.tsv): BH within the subset over the parent family's P (q_sv_family kept)
+# Args: adwgs_<set>.tsv sv_breakpoints.tsv.gz element_info_hg38.tsv elements_hg38.bed set q_cut [element_subsets.tsv]
 suppressPackageStartupMessages({ library(data.table); library(GenomicRanges) })
 a <- commandArgs(TRUE); st <- a[5]; q_cut <- as.numeric(a[6])
 ad <- fread(a[1]); info <- fread(a[3])
@@ -47,3 +48,17 @@ for (f in unique(x$family)) {
 }
 dev.off()
 print(summ)
+if (length(a) >= 7 && file.exists(a[7])) {
+  sb <- fread(a[7]); ss <- list()
+  for (s in unique(sb$subset)) {
+    pf <- sb[subset == s, family[1]]
+    y <- copy(x[family == pf & id %in% sb[subset == s, element_id]]); if (!nrow(y)) next
+    y[, q_sv_family := q_sv][, q_sv := p.adjust(fifelse(is.na(p_sv), 1, p_sv), "BH")]
+    y[, sig_sv := q_sv < q_cut & enr_sv][, pass_postfilter := sig_sv & !flag_lt3_donors & !flag_lowmap][, subset := s]
+    setorder(y, p_sv)
+    fwrite(y, file.path(od, paste0("subset_", s, ".tsv")), sep = "\t")
+    ss[[s]] <- y[, .(subset = s, family = pf, elements = .N, fitted = sum(fitted %in% TRUE), sig_sv = sum(sig_sv),
+                     pass_postfilter = sum(pass_postfilter), pass_and_multi_caller = sum(pass_postfilter & !flag_one_caller))]
+  }
+  fwrite(rbindlist(ss), file.path(od, "subset_summary.tsv"), sep = "\t"); print(rbindlist(ss))
+}

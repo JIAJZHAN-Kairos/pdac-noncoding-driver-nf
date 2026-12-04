@@ -23,14 +23,17 @@
 #    (hg19). Peaks overlapping a protein-coding promoter window (TSS -2,000 / +200 bp) are promoter-proximal
 #    and are not tested (whole peak out; no holes cut at TSSs). Distal peaks minus gene-anchored bases.
 #    element_id = pdac_ocr::<chr38>:<peak start0>-<peak end>::<nearest gene>::<gene id> (hg38 peak span).
-#  - pdac_active_enh (optional): the pdac_ocr elements whose peak overlaps an H3K27ac peak in >= 2 of 7 PDAC cell
-#    lines (Diaferia et al. 2016 EMBO J, GSE64557, hg19 MACS peaks lifted to hg38); a subset of pdac_ocr.
+#  - pdac_active_enh (optional; NOT a BED family): the pdac_ocr elements whose peak overlaps an H3K27ac peak in >= 2
+#    of 7 PDAC cell lines (Diaferia et al. 2016 EMBO J, GSE64557, hg19 MACS peaks lifted to hg38). Written to
+#    element_subsets.tsv with the classical-only / QM-only H3K27ac subsets and the PCAWG-v19 lncRNA subsets; the combine
+#    step applies BH within each subset to the parent family's P values (same intervals, so no second test is run).
 #  - ctcf_sites (optional): CTCF motif anchors. ENCODE CTCF IDR peaks (Panc1 and 11 normal pancreas tissues, GRCh38)
 #    merged; regions bound in Panc1 or in >= 3 tissues; best JASPAR MA0139.2 match per region (log-odds score
-#    with P <= 1e-4 per position under a uniform background, the FIMO default; either strand); element = motif +/- 20 bp; sites touching gene-anchored bases are not tested.
+#    with P <= 1e-4 per position under a uniform background, the FIMO default; either strand); element = motif
+#    +/- 20 bp, BED column 6 = motif strand; sites touching gene-anchored bases are not tested.
 #  - All elements: hg38 assembly gaps and ENCODE blacklist ENCFF356LFX removed; then
 #      * segments < 20 bp dropped in region families built by subtraction
-#        (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr, pdac_active_enh, ctcf_sites);
+#        (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr, ctcf_sites);
 #      * elements shorter than 50 bp in total dropped (20 bp for pc_ss, utr5, utr3; no limit for mirna_*).
 #    GIAB v3.3 low-mappability/segdup bases recorded per element (flag; PCAWG-style post-filter later).
 # Output BED: 0-based half-open. Audit tables: element_audit.tsv, family_overlap_bp.tsv, key_loci_check.tsv,
@@ -179,9 +182,7 @@ lift_family <- function(fam, sub_gr) {
 pc_lnc <- unique(pb[family %in% c("lncrna.ncrna", "lncrna.promCore"), .(src, gid = sub("\\..*", "", tstrsplit(name, "::", keep = 4L)[[1]]))])
 la_l <- data.table(gene_id = unique(lnc$gene_id))
 la_l[, `:=`(symbol = genes$gene_name[match(gene_id, genes$gene_id)],
-            in_pcawg_v19 = sub("\\..*", "", gene_id) %in% pc_lnc[src == "gencode", gid],
-            has_lncrna_ncrna = gene_id %in% names(lncrna_ncrna), has_lncrna_promcore = gene_id %in% names(lncrna_promcore))]
-fwrite(la_l, file.path(out, "lncrna_annotation.tsv"), sep = "\t")
+            in_pcawg_v19 = sub("\\..*", "", gene_id) %in% pc_lnc[src == "gencode", gid])]   # written after the final BED
 say("lncRNA v41 genes also in the PCAWG GENCODE v19 set: ", sum(la_l$in_pcawg_v19), " of ", nrow(la_l),
     "; PCAWG v19 lncRNA genes: ", uniqueN(pc_lnc[src == "gencode", gid]), "; PCAWG MiTranscriptome lncRNAs (not used): ",
     uniqueN(pc_lnc[src != "gencode", gid]))
@@ -246,9 +247,7 @@ if (file.exists(ocr_f)) {
       uniqueN(names(xg)[overlapsAny(xg, GENE_ANCH)]))
   pdac_ocr <- setdiff_by(xg, GENE_ANCH)
   if ("h3k27ac_n_lines" %in% names(ok)) {
-    act <- ok[proximal == FALSE & h3k27ac_n_lines >= 2, element_id]
-    pdac_active_enh <- pdac_ocr[names(pdac_ocr) %in% act]
-    names(pdac_active_enh) <- sub("^pdac_ocr::", "pdac_active_enh::", names(pdac_active_enh))
+    pdac_active_enh <- ok[proximal == FALSE & h3k27ac_n_lines >= 2, element_id]   # ids only (subset of pdac_ocr)
   }
 }
 
@@ -324,7 +323,6 @@ fams <- list(
   mirna_mat = lift_family("mirna_mat", CDS),
   mirna_prom = lift_family("mirna.prom", CDS))
 if (!is.null(pdac_ocr)) fams$pdac_ocr <- pdac_ocr
-if (!is.null(pdac_active_enh)) fams$pdac_active_enh <- pdac_active_enh
 if (!is.null(ctcf_sites)) fams$ctcf_sites <- ctcf_sites
 
 ## ---------- masks ----------
@@ -338,7 +336,7 @@ say("mask bp (gaps+blacklist): ", sum(width(MASK)), "; GIAB low-map/segdup bp: "
 
 ## ---------- mask, fragment filters, write ----------
 SEGF <- c("promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr",
-          "pdac_active_enh", "ctcf_sites")
+          "ctcf_sites")
 min_bp <- function(f) if (grepl("^mirna", f)) 0L else if (f %in% c("pc_ss", "utr5", "utr3")) 20L else 50L
 gs <- rbind(tx[, .(strand = strand[1]), by = gene_id], ltx[, .(strand = strand[1]), by = gene_id]); gstr <- setNames(gs$strand, gs$gene_id)
 v41fam <- c("cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext", "lncrna_ncrna", "lncrna_promcore")
@@ -363,7 +361,8 @@ for (f in names(fams)) {
     p <- tstrsplit(nm, "::", fill = NA)  # e.g. lncrna.ncrna::gencode::NAME::ENSG ; pdac_ocr::chr1:s-e::GENE::ENSG
     gname <- if (f == "ctcf_sites") rep(NA_character_, length(nm)) else p[[3]]
     gid <- if (length(p) >= 4) p[[4]] else rep(NA_character_, length(nm))
-    std <- "."; eid <- paste(f, sub("^[^:]+::", "", nm), sep = "::")
+    eid <- paste(f, sub("^[^:]+::", "", nm), sep = "::")
+    std <- if (f == "ctcf_sites") sub("^.*::", "", nm) else "."   # CTCF: motif strand
   }
   h <- findOverlaps(u, LOWMAP); lmbp <- numeric(length(u))
   if (length(h)) {
@@ -397,7 +396,7 @@ if (!is.null(pdac_ocr)) {
                by = "element_id", all.x = TRUE)
   setnames(ann, c("chr38", "e38"), c("peak_chr38", "peak_end"))
   ann[, peak_start0 := s38 - 1L][, s38 := NULL]
-  ann[, in_pdac_active_enh := sub("^pdac_ocr::", "pdac_active_enh::", element_id) %in% seg[family == "pdac_active_enh", element_id]]
+  ann[, in_pdac_active_enh := element_id %in% pdac_active_enh]
   stopifnot(!anyNA(ann$peak_hg19))
   ann[, in_final_bed := TRUE]
   fwrite(ann, file.path(out, "pdac_ocr_annotation.tsv"), sep = "\t")
@@ -415,6 +414,31 @@ if (!is.null(ctcf_sites)) {
   say("ctcf_sites annotation: ", nrow(ctcf_ann), " motif sites, ", sum(ctcf_ann$in_final_bed), " in the final BED")
 }
 
+## ---------- lncRNA annotation (flags from the final BED) ----------
+la_l[, `:=`(has_lncrna_ncrna = gene_id %in% seg[family == "lncrna_ncrna", gene_id],
+            has_lncrna_promcore = gene_id %in% seg[family == "lncrna_promcore", gene_id])]
+fwrite(la_l, file.path(out, "lncrna_annotation.tsv"), sep = "\t")
+say("lncRNA genes in the final BED: lncrna_ncrna ", sum(la_l$has_lncrna_ncrna), ", lncrna_promcore ", sum(la_l$has_lncrna_promcore))
+
+## ---------- pre-specified element subsets (BH within subset at the combine step; no duplicate BED intervals) ----------
+#  pdac_active_enh                  : pdac_ocr elements with H3K27ac in >= 2 of 7 PDAC lines
+#  pdac_ocr_h3k27ac_classical_only  : H3K27ac in >= 2 classical lines and no QM line
+#  pdac_ocr_h3k27ac_qm_only         : H3K27ac in >= 2 QM lines and no classical line
+#  lncrna_ncrna_pcawg_v19 / lncrna_promcore_pcawg_v19 : lncRNA genes also in the PCAWG GENCODE v19 set
+sub_l <- list()
+if (!is.null(pdac_ocr) && "h3k27ac_n_lines" %in% names(ann)) {
+  sub_l$a <- ann[in_pdac_active_enh == TRUE, .(subset = "pdac_active_enh", family = "pdac_ocr", element_id)]
+  sub_l$c <- ann[h3k27ac_n_classical >= 2 & h3k27ac_n_qm == 0, .(subset = "pdac_ocr_h3k27ac_classical_only", family = "pdac_ocr", element_id)]
+  sub_l$q <- ann[h3k27ac_n_qm >= 2 & h3k27ac_n_classical == 0, .(subset = "pdac_ocr_h3k27ac_qm_only", family = "pdac_ocr", element_id)]
+}
+for (f in c("lncrna_ncrna", "lncrna_promcore"))
+  sub_l[[f]] <- unique(seg[family == f & gene_id %in% la_l[in_pcawg_v19 == TRUE, gene_id],
+                           .(subset = paste0(f, "_pcawg_v19"), family = f, element_id)])
+subsets <- rbindlist(sub_l)
+stopifnot(all(subsets$element_id %in% seg$element_id))
+fwrite(subsets, file.path(out, "element_subsets.tsv"), sep = "\t")
+say("element subsets: ", paste(names(table(subsets$subset)), table(subsets$subset), sep = " ", collapse = "; "))
+
 ## ---------- overlap matrix (all families) ----------
 gl <- split(G(seg$chr, seg$start0 + 1L, seg$end), seg$family); gl <- endoapply(gl, reduce)
 fn <- names(gl)
@@ -422,12 +446,12 @@ ovm <- sapply(fn, function(b) sapply(fn, function(a) if (a == b) sum(width(gl[[a
 fwrite(data.table(family = fn, ovm), file.path(out, "family_overlap_bp.tsv"), sep = "\t")
 # overlap categories:
 #  rule          : promcore x utr5 / utr3 (promcore subtracts CDS and pc_ss only, PCAWG); lncrna_ncrna x lncrna_promcore
-#                  (lncRNA promoters keep exon 1, as PCAWG); mirna_mat within mirna_pre; pdac_active_enh within pdac_ocr
+#                  (lncRNA promoters keep exon 1, as PCAWG); mirna_mat within mirna_pre
 #  mirna_vs_gene : miRNA families subtract CDS only (PCAWG), so intronic/UTR/promoter miRNAs overlap gene-anchored families
 #  cross_source  : two independent non-gene-anchored annotations (enhancers, lncRNA, small RNA, miRNA promoters, ATAC)
 #  conflict      : anything else touching a gene-anchored family (should be 0)
 GA <- c("cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext")
-rule <- c("promcore|utr5", "promcore|utr3", "mirna_mat|mirna_pre", "lncrna_ncrna|lncrna_promcore", "pdac_active_enh|pdac_ocr")
+rule <- c("promcore|utr5", "promcore|utr3", "mirna_mat|mirna_pre", "lncrna_ncrna|lncrna_promcore")
 pairs <- CJ(a = fn, b = fn)[a < b]
 pairs[, bp := mapply(function(x, y) ovm[x, y], a, b)]
 pairs[, `:=`(frac_a = bp / diag(ovm)[a], frac_b = bp / diag(ovm)[b])]

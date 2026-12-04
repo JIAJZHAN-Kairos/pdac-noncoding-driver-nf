@@ -16,6 +16,7 @@ process BUILD_ELEMENTS {
     output:
     path 'elements/elements_hg38.bed', emit: bed
     path 'elements/element_info_hg38.tsv', emit: info
+    path 'elements/element_subsets.tsv', emit: subsets
     path 'elements/*'
     script:
     """
@@ -137,12 +138,13 @@ process COMBINE_SV {
     path bp
     path info
     path bed
+    path subsets
     output:
     path 'combined_sv_*'
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
-    combine_sv.R ${adwgs} ${bp} ${info} ${bed} ${set.replace('sv_', '')} ${params.q_cut}
+    combine_sv.R ${adwgs} ${bp} ${info} ${bed} ${set.replace('sv_', '')} ${params.q_cut} ${subsets}
     """
 }
 
@@ -274,12 +276,13 @@ process COMBINE {
     path ofml, stageAs: 'ofml/*'
     path dig, stageAs: 'dig/*'
     path info
+    path subsets
     output:
     path 'combined'
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
-    combine.R ${adwgs} ofml dig ${info} ${params.q_cut}
+    combine.R ${adwgs} ofml dig ${info} ${params.q_cut} ${subsets}
     """
 }
 
@@ -314,7 +317,8 @@ workflow {
     FIT_BLOCK(ch_fit)
     COLLECT_ADWGS(FIT_BLOCK.out.tests.groupTuple(), EXPORT_ELEMENTS.out.blocks, EXPORT_ELEMENTS.out.universe)
     def ch_adwgs_snv = COLLECT_ADWGS.out.all.filter { s, f -> s == 'snv' }.map { s, f -> f }
-    if (run_sv) COMBINE_SV(COLLECT_ADWGS.out.all.filter { s, f -> s != 'snv' }, PREP_SV.out.bp, BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.bed)
+    if (run_sv) COMBINE_SV(COLLECT_ADWGS.out.all.filter { s, f -> s != 'snv' }, PREP_SV.out.bp, BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.bed,
+                           BUILD_ELEMENTS.out.subsets)
 
     // OncodriveFML
     def ch_ofml_out = channel.empty()
@@ -340,5 +344,5 @@ workflow {
     }
 
     COMBINE(ch_adwgs_snv, ch_ofml_out.collect().ifEmpty([]), ch_dig_out.collect().ifEmpty([]),
-            BUILD_ELEMENTS.out.info)
+            BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.subsets)
 }

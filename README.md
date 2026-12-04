@@ -22,19 +22,27 @@ minus all of them ("gene-anchored"), except miRNA families (minus CDS only, as P
 | mirna_pre, mirna_mat | PCAWG miRBase entries only (TJU predicted miRNAs dropped), lifted, minus CDS |
 | mirna_prom | PCAWG miRNA promoters, lifted, minus CDS |
 | pdac_ocr | distal PDAC tumour-cell open chromatin: ATAC peaks of EpCAM-sorted malignant cells from 54 resected PDAC (Dhara et al. 2021 *Nat Commun*, GSE124229), lifted to hg38 (95–105% width, one chromosome); peaks touching a protein-coding promoter window (TSS −2 kb/+200 bp) are not tested; distal peaks minus gene-anchored. `element_id = pdac_ocr::<chr38>:<start0>-<end>::<nearest gene>::<gene id>` (hg38 peak span) |
-| pdac_active_enh | the pdac_ocr elements whose peak overlaps an H3K27ac peak in ≥2 of 7 PDAC cell lines (Diaferia et al. 2016 *EMBO J*, GSE64557; 4 classical, 3 quasi-mesenchymal; hg19 MACS peaks lifted to hg38); a subset of pdac_ocr, same ids |
-| ctcf_sites | ENCODE CTCF IDR peaks (Panc1 and 11 normal pancreas tissue experiments, GRCh38) merged; regions bound in Panc1 or ≥3 tissues; best JASPAR MA0139.2 match per region (log-odds score with P ≤ 1e-4, either strand); element = motif ±20 bp; sites touching gene-anchored bases are not tested. `element_id = ctcf_sites::<chr>:<start0>-<end>::<motif strand>` |
+| ctcf_sites | ENCODE CTCF IDR peaks (Panc1 and 11 normal pancreas tissue experiments, GRCh38) merged; regions bound in Panc1 or ≥3 tissues; best JASPAR MA0139.2 match per region (log-odds score with P ≤ 1e-4, either strand); element = motif ±20 bp; sites touching gene-anchored bases are not tested. `element_id = ctcf_sites::<chr>:<start0>-<end>::<motif strand>`; BED column 6 = motif strand |
+
+Pre-specified subsets (`element_subsets.tsv`: subset, parent family, element_id) are not separate BED families:
+the parent family is tested once and the combine steps apply BH within each subset to the same P values
+(`subset_<name>.tsv`, `subset_summary.tsv`; `q_*_family` keeps the family-wide q).
+
+| subset | parent | definition |
+|---|---|---|
+| pdac_active_enh | pdac_ocr | peak overlaps an H3K27ac peak in ≥2 of 7 PDAC cell lines (Diaferia et al. 2016 *EMBO J*, GSE64557; 4 classical, 3 quasi-mesenchymal; hg19 MACS peaks lifted to hg38) |
+| pdac_ocr_h3k27ac_classical_only / _qm_only | pdac_ocr | H3K27ac in ≥2 lines of one subtype and none of the other |
+| lncrna_ncrna_pcawg_v19 / lncrna_promcore_pcawg_v19 | lncrna_* | lncRNA genes also in the PCAWG GENCODE v19 lncRNA set |
 
 Promoter TSSs come from protein-coding transcripts without the GENCODE tag `mRNA_start_NF`.
 Assembly gaps and the ENCODE blacklist (ENCFF356LFX) are removed; then segments < 20 bp are dropped in the
 region families built by subtraction (promcore, prom_ext, enhancers, lncrna_*, smallrna_ncrna, pdac_ocr,
-pdac_active_enh, ctcf_sites) and
+ctcf_sites) and
 elements shorter than 50 bp in total are dropped (20 bp for pc_ss, utr5, utr3; no limit for miRNA). GIAB v3.3
 low-mappability / segdup bases are recorded per element (post-filter flag).
 
 Families overlap where independent sources overlap (e.g. PCAWG enhancers and ATAC peaks) and where the PCAWG rules
-allow it (promcore x utr5/utr3, lncRNA exon x lncRNA promoter, miRNA minus CDS only; pdac_active_enh is a subset of
-pdac_ocr by design). These overlaps are kept and
+allow it (promcore x utr5/utr3, lncRNA exon x lncRNA promoter, miRNA minus CDS only). These overlaps are kept and
 recorded by category, since every family is tested and corrected separately; no overlap may touch a gene-anchored
 family outside those rules.
 
@@ -43,7 +51,7 @@ Audit outputs: `element_audit.tsv` (definition-of-done checks), `family_overlap_
 `pdac_ocr_annotation.tsv` (1:1 with the BED; H3K27ac line counts per peak) and `pdac_ocr_peak_audit.tsv` (status of
 every peak), `lncrna_annotation.tsv` (v41 lncRNA genes, flag for the PCAWG GENCODE v19 set),
 `ctcf_sites_annotation.tsv` (every motif site: score, Panc1 / tissue support, gene-anchored, in final BED).
-pdac_active_enh and ctcf_sites are built only when their resource files are present.
+The H3K27ac subsets and ctcf_sites are built only when their resource files are present.
 `bin/audit_elements.py <elements dir> [previous BED]` re-checks the same items from the files alone.
 
 ## Mutations

@@ -15,7 +15,7 @@ import collections, csv, os, sys
 d = sys.argv[1]
 old = sys.argv[2] if len(sys.argv) > 2 else None
 SEGF = {"promcore", "prom_ext", "enhancers", "lncrna_ncrna", "lncrna_promcore", "smallrna_ncrna", "pdac_ocr",
-        "pdac_active_enh", "ctcf_sites"}
+        "ctcf_sites"}
 def min_bp(f): return 0 if f.startswith("mirna") else 20 if f in ("pc_ss", "utr5", "utr3") else 50
 
 def read_bed(p):
@@ -94,13 +94,12 @@ def ov(a, b):
 fams = sorted(M)
 # overlap policy (accepted 2026-12-04): families are tested separately with per-family BH, so overlaps are kept and
 # recorded by category; only an overlap touching a gene-anchored family outside the PCAWG rules is a failure.
-#   rule          : promcore x utr5 / utr3; lncrna_ncrna x lncrna_promcore; mirna_mat within mirna_pre; pdac_active_enh within pdac_ocr
+#   rule          : promcore x utr5 / utr3; lncrna_ncrna x lncrna_promcore; mirna_mat within mirna_pre
 #   mirna_vs_gene : miRNA families subtract CDS only (PCAWG)
 #   cross_source  : two independent non-gene-anchored annotations (enhancers, lncRNA, small RNA, miRNA promoter, ATAC)
 #   conflict      : anything else touching a gene-anchored family
 GA = {"cds", "pc_ss", "utr5", "utr3", "promcore", "prom_ext"}
-RULE = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre"), ("lncrna_ncrna", "lncrna_promcore"),
-        ("pdac_active_enh", "pdac_ocr")}
+RULE = {("promcore", "utr5"), ("promcore", "utr3"), ("mirna_mat", "mirna_pre"), ("lncrna_ncrna", "lncrna_promcore")}
 def cat(a, b):
     if (a, b) in RULE: return "rule"
     if (a.startswith("mirna") and b in GA) or (b.startswith("mirna") and a in GA): return "mirna_vs_gene"
@@ -120,6 +119,32 @@ fmt = lambda L: "; ".join(f"{a}x{b} {o}bp ({fa:.1%}/{fb:.1%})" for a, b, o, fa, 
 check("family overlaps: no conflict with gene-anchored families", not bycat["conflict"],
       fmt(bycat["conflict"]) if bycat["conflict"] else
       ", ".join(f"{k} {len(v)} pairs {sum(r[2] for r in v)} bp" for k, v in sorted(bycat.items())) + " (kept, recorded by category)")
+
+# 5b. lncRNA annotation flags == final BED; ctcf_sites BED strand == motif strand; subsets within the parent family
+def bed_strand(fm):
+    o = {}
+    for l in open(os.path.join(d, "elements_hg38.bed")):
+        c = l.rstrip("\n").split("\t")
+        if c[4] == fm: o[c[3]] = c[5]
+    return o
+lp = os.path.join(d, "lncrna_annotation.tsv")
+if os.path.exists(lp):
+    la = list(csv.DictReader(open(lp), delimiter="\t")); bad = 0
+    for f in ("lncrna_ncrna", "lncrna_promcore"):
+        g = {i.split("::")[1] for i, x in fam.items() if x == f}
+        bad += len({r["gene_id"] for r in la if r["has_" + f] == "TRUE"} ^ g)
+    check("lncrna_annotation flags == BED genes", bad == 0, f"{bad} mismatches")
+cp_ = os.path.join(d, "ctcf_sites_annotation.tsv")
+if os.path.exists(cp_):
+    st = bed_strand("ctcf_sites"); ca = [r for r in csv.DictReader(open(cp_), delimiter="\t") if r["in_final_bed"] == "TRUE"]
+    bad = sum(1 for r in ca if st.get(r["element_id"]) != r["strand"]) + abs(len(ca) - len(st))
+    check("ctcf_sites BED column 6 == motif strand", bad == 0, f"{bad} mismatches; {len(st)} sites")
+sp = os.path.join(d, "element_subsets.tsv")
+if os.path.exists(sp):
+    sb = list(csv.DictReader(open(sp), delimiter="\t"))
+    bad = sum(1 for r in sb if fam.get(r["element_id"]) != r["family"])
+    n = collections.Counter(r["subset"] for r in sb)
+    check("element subsets within their parent family", bad == 0, f"{bad} outside; " + ", ".join(f"{k} {v}" for k, v in sorted(n.items())))
 
 # 6. key loci
 kl = list(csv.DictReader(open(os.path.join(d, "key_loci_check.tsv")), delimiter="\t"))
