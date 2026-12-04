@@ -9,13 +9,15 @@
 #   cadd/<chr>.bed               padded, merged regions for the CADD subset (no chr prefix)
 #   dig/<family>.bed12           hg19 bed12 for Dig (segments lifted hg38 -> hg19)
 #   dig_liftover_audit.tsv
-# Args: elements_hg38.bed hg38ToHg19.over.chain.gz chroms(all|chr21,chr22) block_size
+# Args: elements_hg38.bed hg38ToHg19.over.chain.gz chroms(all|chr21,chr22) block_size [pilot genes, e.g. TERT,KRAS]
+#   pilot genes: elements whose symbol (3rd id field) is listed are kept in addition to the chromosomes
 suppressPackageStartupMessages({ library(data.table); library(GenomicRanges); library(rtracklayer) })
 a <- commandArgs(TRUE)
 bed <- fread(a[1], header = FALSE, col.names = c("chr", "start0", "end", "id", "family", "strand"))
 keep_chr <- if (a[3] == "all") paste0("chr", c(1:22, "X", "Y")) else strsplit(a[3], ",")[[1]]
 block_size <- as.integer(a[4])
-bed <- bed[chr %in% keep_chr]
+pilot <- if (length(a) >= 5 && nzchar(a[5])) strsplit(a[5], ",")[[1]] else character(0)
+bed <- bed[chr %in% keep_chr | tstrsplit(id, "::", fill = NA, keep = 3L)[[1]] %in% pilot]
 stopifnot(nrow(bed) > 0, bed[, uniqueN(chr), by = id][, all(V1 == 1L)])
 message("segments ", nrow(bed), "; elements ", uniqueN(bed$id))
 

@@ -56,24 +56,43 @@ The H3K27ac subsets and ctcf_sites are built only when their resource files are 
 
 ## Mutations
 One MAF → one mutation set (`bin/prep_mutations.R`): MNPs split to SNVs, REF checked against hg38,
-duplicates removed per donor, donors with >90,000 mutations removed (30 mut/Mb).
+duplicates removed per donor, donors with >90,000 mutations removed (30 mut/Mb). For Dig the mutations are
+lifted to hg19; positions lifted onto inverted (minus-strand) chain blocks get reverse-complemented alleles.
+`bin/annotate_mutations.R` marks indels lying in a homopolymer (≥ 6 bp) or short tandem repeat (unit 2–6 bp,
+≥ 3 units and ≥ 8 bp).
 
 ## Methods
 * **ActiveDriverWGS 1.2.1**: ±50 kb local background, blocks of elements per chromosome.
 * **OncodriveFML**: CADD 1.6 PHRED (GRCh38) for element positions only, read remotely with
-  `tabix -R`; signature from all mutations, normalised to whole-genome sites.
+  `tabix -R`; signature from all mutations, normalised to whole-genome sites; `sampling_max` 5×10⁶
+  (10⁷ for pdac_ocr) so the empirical P floor does not block significance in large families.
 * **Dig**: pretrained Panc-AdenoCA map (hg19); elements and mutations lifted hg38 → hg19;
-  `--max-muts-per-elt-per-sample 3`, `--scale-type genome`.
+  `--max-muts-per-elt-per-sample 3`, `--scale-type genome` (`--dig_scale_type ''` = Dig's default
+  synonymous-SNV scaling).
+
+`bin/combine.R` (per family):
+* BH per method: ActiveDriverWGS and Dig over the full family (P = 1 where untested); OncodriveFML over the
+  elements it gives a Q value (mutated in ≥ 2 samples, its own convention; full-family `q_ofml_full` kept).
+* significant = q < 0.1 with enrichment; consensus = ≥ 2 methods; `n_methods_tested` (Dig has no X/Y map).
+* element mutation profile (SNVs, indels, repeat indels, donors, max per donor, unique positions), `mut_class`
+  and Dig SNV / indel burden columns.
+* flags: < 3 donors; > 50% low-mappability; mean ≥ 2 mutations per mutated donor (clustered / kataegis-like);
+  miR-548 (MADE1-derived), TJU predicted miRNA or tRNAscan-SE element; ≥ 50% of mutations are repeat indels.
+  `pass_postfilter` = consensus and no flag; `*_pf` = per-method calls without flags. Dig's FLAG is reported only.
+* candidate elements within 1 kb across families share a `locus_id`.
+* `calibration.tsv`: λ over all tested elements, over elements with expected ≥ 1, and the P < 1 conditional
+  version; Dig observed/expected SNVs and indels per family. QQ plots use all tested elements.
 
 **SV breakpoints (optional, `--sv_manifest`, `--sv_dir`)**: ActiveDriverWGS on the same elements with each
 breakpoint as a 1-bp event and a ±500 kb background (as in the PPCG 2026 prostate WGS study). Inputs: Esvee
 (GRCh38) and PCAWG consensus SV 1.6 (GRCh37, lifted) = `sv_primary`; plus ICGC release 28 PACA-AU/CA
-structural_somatic_mutation (GRCh37, lifted) = `sv_all` (sensitivity). `bin/combine_sv.R` reports per-family
-BH, ≥ 3-donor and low-mappability flags and the caller composition of each candidate.
-
-`bin/combine.R` applies BH within each family to each method (P = 1 where a method could not test
-an element) and calls consensus = q < 0.1 with enrichment in ≥ 2 methods, plus PCAWG-style flags
-(≥ 3 donors, > 50% low-mappability).
+structural_somatic_mutation (GRCh37, lifted) = `sv_all` (sensitivity). `bin/prep_sv.R` works on junctions and
+removes (audit files kept): junctions recurring across donors (both ends ±50 bp, ≥ 2 donors, as in
+pdac-fishhook-nf), breakpoints recurring across donors (±5 bp, ≥ 2 donors) and junctions with an end within
+1 kb of a known L1 source element (`resources/line_elements.38.csv`). `bin/combine_sv.R` reports per-family
+BH and, per candidate, unique breakpoint positions, donors sharing one position, L1 overlap and caller
+composition; pass = significant, ≥ 3 donors, ≥ 3 unique positions, no shared position, no L1 overlap, not
+low-mappability, and no caller group > 80% beyond its share of breakpoints (binomial P < 0.05).
 
 ## Run
 ```
@@ -81,4 +100,5 @@ nextflow run JIAJZHAN-Kairos/pdac-noncoding-driver-nf \
   --maf mutations.maf --resources <dir> --store <dir> --outdir <dir> \
   --adwgs_container <image> --bgdata <bgdata root> [--chroms chr22]
 ```
-`--resources` must hold the files listed in `params.resource_files` plus `hg38ToHg19.over.chain.gz`.
+`--resources` must hold the files listed in `params.resource_files` plus `hg38ToHg19.over.chain.gz`
+(and `line_elements.38.csv` with `--sv_manifest`). Pilot: `--chroms chr22 --pilot_genes TERT,KRAS,TP53,CDKN2A,KDM6A,SMAD4`.

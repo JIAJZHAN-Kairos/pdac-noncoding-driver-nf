@@ -2,10 +2,16 @@
 # SV breakpoint enrichment (ActiveDriverWGS, +/-500 kb background): per-family BH (from collect_adwgs.R),
 # annotation and flags.
 #  - significant: q < q_cut and element_enriched
-#  - flags: < 3 donors; > 50% GIAB low-map/segdup; one caller group (esvee / pcawg / icgc) > 80% of donors
+#  - flags: < 3 donors; > 50% GIAB low-map/segdup; one caller group (esvee / pcawg / icgc) > 80% of donors and
+#    above its breakpoint share in the set (one-sided binomial P < 0.05);
+#    for every element with q < 0.25: n_unique_positions (distinct breakpoint coordinates), max_donors_same_pos (donors
+#    sharing one coordinate +/- 5 bp; residual position-recurrence artefacts), l1_overlap (element within 1 kb of a known
+#    L1 source element). pass_postfilter = significant, >= 3 donors, not low-map, n_unique_positions >= 3,
+#    max_donors_same_pos < 2, no single caller group > 80% and no L1 overlap
 #  - per element: donors by source and donor list (significant or q < 0.25 elements only)
 #  - pre-specified subsets (element_subsets.tsv): BH within the subset over the parent family's P (q_sv_family kept)
-# Args: adwgs_<set>.tsv sv_breakpoints.tsv.gz element_info_hg38.tsv elements_hg38.bed set q_cut [element_subsets.tsv]
+# Args: adwgs_<set>.tsv sv_breakpoints.tsv.gz element_info_hg38.tsv elements_hg38.bed set q_cut element_subsets.tsv
+#       line_elements.38.csv
 suppressPackageStartupMessages({ library(data.table); library(GenomicRanges) })
 a <- commandArgs(TRUE); st <- a[5]; q_cut <- as.numeric(a[6])
 ad <- fread(a[1]); info <- fread(a[3])
@@ -23,20 +29,41 @@ if (length(look)) {
   b <- bed[id %in% look]
   h <- findOverlaps(GRanges(bp$chr, IRanges(bp$pos, width = 1L)), GRanges(b$chr, IRanges(b$start0 + 1L, b$end)))
   hit <- unique(data.table(id = b$id[subjectHits(h)], donor = bp$donor[queryHits(h)], caller = bp$caller[queryHits(h)],
-                           source = bp$source[queryHits(h)]))
+                           source = bp$source[queryHits(h)], pos = bp$pos[queryHits(h)]))
+  sp <- hit[, { o <- sort(pos); cl <- cumsum(c(1L, diff(o) > 5L)); d <- donor[order(pos)]
+                .(n_unique_positions = uniqueN(pos), max_donors_same_pos = max(tapply(d, cl, uniqueN))) }, by = id]
   comp <- hit[, .(donors_esvee = sum(caller == "esvee"), donors_pcawg = sum(caller == "pcawg"), donors_icgc = sum(caller == "icgc"),
                   sources = paste(names(table(source)), table(source), sep = ":", collapse = ","),
-                  donor_list = paste(sort(donor), collapse = ",")), by = id]
+                  donor_list = paste(sort(unique(donor)), collapse = ",")), by = id]
+  comp <- merge(comp, sp, by = "id")
   x <- merge(x, comp, by = "id", all.x = TRUE)
-} else x[, `:=`(donors_esvee = NA_integer_, donors_pcawg = NA_integer_, donors_icgc = NA_integer_, sources = NA_character_, donor_list = NA_character_)]
+} else x[, `:=`(donors_esvee = NA_integer_, donors_pcawg = NA_integer_, donors_icgc = NA_integer_, sources = NA_character_,
+                donor_list = NA_character_, n_unique_positions = NA_integer_, max_donors_same_pos = NA_integer_)]
+x[, l1_overlap := FALSE]
+if (length(a) >= 8 && file.exists(a[8])) {
+  l1 <- fread(a[8]); eb <- bed[id %in% x$id]
+  ov <- overlapsAny(GRanges(eb$chr, IRanges(eb$start0 + 1L, eb$end)), GRanges(l1$Chromosome, IRanges(l1$PosStart - 1000L, l1$PosEnd + 1000L)))
+  x[id %in% eb$id[ov], l1_overlap := TRUE]
+}
 x[, max_caller_share := pmax(donors_esvee, donors_pcawg, donors_icgc) / pmax(1L, donors_esvee + donors_pcawg + donors_icgc)]
+# one caller group > 80% AND more than expected from that group's share of all breakpoints in the set (one-sided
+# binomial P < 0.05): Esvee donors are most of the primary set and carry more breakpoints each, so a high Esvee share
+# alone is expected (e.g. CDKN2A small deletions resolved inside the gene)
+bg <- bp[, .N, by = caller][, share := N / sum(N)]
+x[, top_caller := fifelse(is.na(max_caller_share), NA_character_,
+                          c("esvee", "pcawg", "icgc")[max.col(cbind(fcoalesce(donors_esvee, 0L), fcoalesce(donors_pcawg, 0L), fcoalesce(donors_icgc, 0L)), "first")])]
+x[, caller_binom_p := NA_real_]
+x[!is.na(top_caller), caller_binom_p := mapply(function(k, n, c) binom.test(k, n, bg[caller == c, share], "greater")$p.value,
+                                                 pmax(donors_esvee, donors_pcawg, donors_icgc), donors_esvee + donors_pcawg + donors_icgc, top_caller)]
 x[, `:=`(flag_lt3_donors = mutated_donors < 3, flag_lowmap = lowmap_frac > 0.5,
-         flag_one_caller = !is.na(max_caller_share) & max_caller_share > 0.8)]
-x[, pass_postfilter := sig_sv & !flag_lt3_donors & !flag_lowmap]
+         flag_one_caller = !is.na(max_caller_share) & max_caller_share > 0.8 & caller_binom_p < 0.05)]
+x[, flag_position_recurrence := !is.na(max_donors_same_pos) & max_donors_same_pos >= 2L]
+x[, flag_few_positions := !is.na(n_unique_positions) & n_unique_positions < 3L]
+x[, pass_postfilter := sig_sv & !flag_lt3_donors & !flag_lowmap & !flag_few_positions & !flag_position_recurrence &
+                       !flag_one_caller & !l1_overlap]
 setorder(x, family, p_sv)
 for (f in unique(x$family)) fwrite(x[family == f], file.path(od, paste0(f, ".tsv")), sep = "\t")
-summ <- x[, .(elements = .N, fitted = sum(fitted %in% TRUE), sig_sv = sum(sig_sv), pass_postfilter = sum(pass_postfilter),
-              pass_and_multi_caller = sum(pass_postfilter & !flag_one_caller)), by = family]
+summ <- x[, .(elements = .N, fitted = sum(fitted %in% TRUE), sig_sv = sum(sig_sv), pass_postfilter = sum(pass_postfilter)), by = family]
 fwrite(summ, file.path(od, "family_summary.tsv"), sep = "\t")
 fwrite(x[sig_sv == TRUE][order(q_sv)], file.path(od, "sv_candidates.tsv"), sep = "\t")
 pdf(file.path(od, "qq_by_family.pdf"), width = 12, height = 9); par(mfrow = c(3, 5))
@@ -54,11 +81,13 @@ if (length(a) >= 7 && file.exists(a[7])) {
     pf <- sb[subset == s, family[1]]
     y <- copy(x[family == pf & id %in% sb[subset == s, element_id]]); if (!nrow(y)) next
     y[, q_sv_family := q_sv][, q_sv := p.adjust(fifelse(is.na(p_sv), 1, p_sv), "BH")]
-    y[, sig_sv := q_sv < q_cut & enr_sv][, pass_postfilter := sig_sv & !flag_lt3_donors & !flag_lowmap][, subset := s]
+    y[, sig_sv := q_sv < q_cut & enr_sv]
+    y[, pass_postfilter := sig_sv & !flag_lt3_donors & !flag_lowmap & !flag_few_positions & !flag_position_recurrence &
+                           !flag_one_caller & !l1_overlap][, subset := s]
     setorder(y, p_sv)
     fwrite(y, file.path(od, paste0("subset_", s, ".tsv")), sep = "\t")
     ss[[s]] <- y[, .(subset = s, family = pf, elements = .N, fitted = sum(fitted %in% TRUE), sig_sv = sum(sig_sv),
-                     pass_postfilter = sum(pass_postfilter), pass_and_multi_caller = sum(pass_postfilter & !flag_one_caller))]
+                     pass_postfilter = sum(pass_postfilter))]
   }
   fwrite(rbindlist(ss), file.path(od, "subset_summary.tsv"), sep = "\t"); print(rbindlist(ss))
 }

@@ -77,7 +77,8 @@ fml <- data.table(CHROMOSOME = sub("^chr", "", m$chr), POSITION = ifelse(ins, m$
 fwrite(fml, "ofml_mutations.tsv.gz", sep = "\t")
 
 ## Dig: hg19, zero-based; SNV [pos-1,pos), DEL [start-1,end), INS [anchor, anchor+1)
-lift_from <- GRanges(m$chr, IRanges(ifelse(ins, m$start + 1L, m$start), ifelse(ins, m$start + 1L, m$end)))
+lift_from <- GRanges(m$chr, IRanges(ifelse(ins, m$start + 1L, m$start), ifelse(ins, m$start + 1L, m$end)),
+                     strand = "+")   # '+' input so that blocks inverted in hg19 come back as '-' (with '*' they stay '*')
 chain_txt <- file.path(tempdir(), "hg38ToHg19.over.chain")
 system(paste("gzip -dc", shQuote(a[2]), ">", shQuote(chain_txt)))
 lo <- liftOver(lift_from, import.chain(chain_txt))
@@ -85,9 +86,16 @@ one <- lengths(lo) == 1L
 lu <- unlist(lo[one]); idx <- which(one)
 okw <- width(lu) == width(lift_from[idx]) & as.character(seqnames(lu)) %in% paste0("chr", c(1:22, "X", "Y"))
 lu <- lu[okw]; idx <- idx[okw]
-dig <- data.table(CHROM = sub("^chr", "", as.character(seqnames(lu))), START = start(lu) - 1L,
-                  END = ifelse(ins[idx], start(lu), end(lu)), REF = m$ref[idx], ALT = m$alt[idx], SAMPLE = m$donor[idx])
-S$dig_lifted <- nrow(dig); S$dig_not_lifted <- nrow(m) - nrow(dig)
+# blocks lifted onto the minus strand (inverted in hg19): alleles reverse-complemented; for an insertion the hg19
+# base after the insertion point is the one the hg38 anchor maps to, i.e. start(lu) + 1
+rc <- function(x) ifelse(x == "-", x, as.character(reverseComplement(DNAStringSet(x))))
+neg <- as.character(strand(lu)) == "-"
+ref19 <- m$ref[idx]; alt19 <- m$alt[idx]
+ref19[neg] <- rc(ref19[neg]); alt19[neg] <- rc(alt19[neg])
+ins19 <- ins[idx]; st <- start(lu); st[neg & ins19] <- st[neg & ins19] + 1L
+dig <- data.table(CHROM = sub("^chr", "", as.character(seqnames(lu))), START = st - 1L,
+                  END = ifelse(ins19, st, end(lu)), REF = ref19, ALT = alt19, SAMPLE = m$donor[idx])
+S$dig_lifted <- nrow(dig); S$dig_not_lifted <- nrow(m) - nrow(dig); S$dig_minus_strand_revcomp <- sum(neg)
 fwrite(dig, "dig_mutations_hg19.bed", sep = "\t", col.names = FALSE)
 
 S$snv <- sum(m$vt == "SNP"); S$ins <- sum(ins); S$del <- sum(del)

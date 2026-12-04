@@ -43,7 +43,7 @@ process EXPORT_ELEMENTS {
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib OMP_NUM_THREADS=1
-    export_elements.R ${bed} ${chain} '${params.chroms}' ${params.block_size}
+    export_elements.R ${bed} ${chain} '${params.chroms}' ${params.block_size} '${params.pilot_genes}'
     """
 }
 
@@ -66,6 +66,23 @@ process PREP_MUTATIONS {
     """
 }
 
+// per-mutation annotation (vt, repeat indel) for element mutation profiles in COMBINE
+process ANNOTATE_MUTATIONS {
+    container params.adwgs_container
+    cpus 1; memory '12 GB'; time '2h'
+    publishDir "${params.outdir}/mutations", mode: 'copy', pattern: '*.tsv'
+    input:
+    path ofml
+    output:
+    path 'mut_annot.tsv.gz', emit: annot
+    path '*.tsv'
+    script:
+    """
+    export R_LIBS=/opt/adwgs/Rlib OMP_NUM_THREADS=1
+    annotate_mutations.R ${ofml}
+    """
+}
+
 process PREP_SV {
     container params.adwgs_container
     cpus 2; memory '16 GB'; time '3h'
@@ -76,6 +93,7 @@ process PREP_SV {
     path pcawg_tgz
     path icgc, stageAs: 'icgc/*'
     path chain19to38
+    path line_elements
     output:
     path 'sv_primary/*.rds', emit: primary
     path 'sv_all/*.rds', emit: all
@@ -84,7 +102,9 @@ process PREP_SV {
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib OMP_NUM_THREADS=1
-    prep_sv.R ${manifest} ${esvee_tar} ${pcawg_tgz} icgc ${chain19to38} ${params.sv_collapse_bp}
+    prep_sv.R ${manifest} ${esvee_tar} ${pcawg_tgz} icgc ${chain19to38} ${params.sv_collapse_bp} \\
+        ${params.sv_rec_junction_tol} ${params.sv_rec_junction_min_donors} ${params.sv_rec_bp_tol} ${params.sv_rec_bp_min_donors} \\
+        ${line_elements} ${params.sv_l1_pad}
     """
 }
 
@@ -139,12 +159,13 @@ process COMBINE_SV {
     path info
     path bed
     path subsets
+    path line_elements
     output:
     path 'combined_sv_*'
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
-    combine_sv.R ${adwgs} ${bp} ${info} ${bed} ${set.replace('sv_', '')} ${params.q_cut} ${subsets}
+    combine_sv.R ${adwgs} ${bp} ${info} ${bed} ${set.replace('sv_', '')} ${params.q_cut} ${subsets} ${line_elements}
     """
 }
 
@@ -173,7 +194,7 @@ process CADD_CHROM {
 process CADD_MERGE {
     container params.tools_container
     cpus 2; memory '4 GB'; time '3h'
-    storeDir "${params.store}/cadd_v1.6_grch38_subset/${params.store_tag}_${params.chroms.replace(',', '_')}"
+    storeDir "${params.store}/cadd_v1.6_grch38_subset/${params.store_tag}_${params.chroms.replace(',', '_')}${params.pilot_genes ? '_' + params.pilot_genes.replace(',', '_') : ''}"
     input:
     path parts
     output:
@@ -197,9 +218,10 @@ process ONCODRIVEFML {
     output:
     path "${family}.ofml.tsv.gz", emit: res
     script:
+    def smax = params.ofml_large_families.tokenize(',').contains(family) ? params.ofml_sampling_max_large : params.ofml_sampling_max
     """
     export LC_ALL=C.UTF-8 LANG=C.UTF-8 BGDATA_LOCAL=\$PWD/bgdata BGDATA_OFFLINE=TRUE
-    sed "s|__SCORES__|\$PWD/${cadd}|" ${conf_template} > fml.conf
+    sed -e "s|__SCORES__|\$PWD/${cadd}|" -e "s|__SAMPLING_MAX__|${smax}|" ${conf_template} > fml.conf
     oncodrivefml -i ${muts} -e ${regions} -c fml.conf -s wgs --cores ${task.cpus} --seed 20261203 -o out
     mv out/*oncodrivefml.tsv.gz ${family}.ofml.tsv.gz
     """
@@ -269,7 +291,7 @@ process DIG_ELEMENTS {
 
 process COMBINE {
     container params.adwgs_container
-    cpus 1; memory '8 GB'; time '1h'
+    cpus 1; memory '16 GB'; time '2h'
     publishDir params.outdir, mode: 'copy'
     input:
     path adwgs
@@ -277,12 +299,14 @@ process COMBINE {
     path dig, stageAs: 'dig/*'
     path info
     path subsets
+    path bed
+    path mut_annot
     output:
     path 'combined'
     script:
     """
     export R_LIBS=/opt/adwgs/Rlib
-    combine.R ${adwgs} ofml dig ${info} ${params.q_cut} ${subsets}
+    combine.R ${adwgs} ofml dig ${info} ${params.q_cut} ${subsets} ${bed} ${mut_annot}
     """
 }
 
@@ -302,12 +326,13 @@ workflow {
     def ch_ids  = EXPORT_ELEMENTS.out.blocks.flatten().map { f -> tuple(f.baseName.tokenize('__')[0], f.baseName, f) }
     def ch_el   = EXPORT_ELEMENTS.out.adwgs.flatten().map { f -> tuple(f.baseName.replace('elements_', ''), f) }
     def ch_muts = PREP_MUTATIONS.out.adwgs.flatten().map { f -> tuple(f.baseName, 'snv', f, params.snv_window) }
+    def l1_file = run_sv ? file("${params.resources}/line_elements.38.csv", checkIfExists: true) : null
     if (run_sv) {
         def sv_dir = params.sv_dir
         PREP_SV(file(params.sv_manifest, checkIfExists: true), file("${sv_dir}/esvee_vcfs.tar", checkIfExists: true),
                 file("${sv_dir}/final_consensus_sv_bedpe_passonly.icgc.public.tgz", checkIfExists: true),
                 files("${sv_dir}/structural_somatic_mutation.*.tsv.gz"),
-                file("${params.resources}/hg19ToHg38.over.chain.gz", checkIfExists: true))
+                file("${params.resources}/hg19ToHg38.over.chain.gz", checkIfExists: true), l1_file)
         ch_muts = ch_muts
             .mix(PREP_SV.out.primary.flatten().map { f -> tuple(f.baseName, 'sv_primary', f, params.sv_window) })
             .mix(PREP_SV.out.all.flatten().map { f -> tuple(f.baseName, 'sv_all', f, params.sv_window) })
@@ -318,7 +343,7 @@ workflow {
     COLLECT_ADWGS(FIT_BLOCK.out.tests.groupTuple(), EXPORT_ELEMENTS.out.blocks, EXPORT_ELEMENTS.out.universe)
     def ch_adwgs_snv = COLLECT_ADWGS.out.all.filter { s, f -> s == 'snv' }.map { s, f -> f }
     if (run_sv) COMBINE_SV(COLLECT_ADWGS.out.all.filter { s, f -> s != 'snv' }, PREP_SV.out.bp, BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.bed,
-                           BUILD_ELEMENTS.out.subsets)
+                           BUILD_ELEMENTS.out.subsets, l1_file)
 
     // OncodriveFML
     def ch_ofml_out = channel.empty()
@@ -344,5 +369,6 @@ workflow {
     }
 
     COMBINE(ch_adwgs_snv, ch_ofml_out.collect().ifEmpty([]), ch_dig_out.collect().ifEmpty([]),
-            BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.subsets)
+            BUILD_ELEMENTS.out.info, BUILD_ELEMENTS.out.subsets, BUILD_ELEMENTS.out.bed,
+            ANNOTATE_MUTATIONS(PREP_MUTATIONS.out.ofml).annot)
 }
